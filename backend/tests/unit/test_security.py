@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import secrets
 import time
 from datetime import UTC, datetime
 
@@ -111,7 +113,7 @@ def test_hmac_signing_verification_and_dual_rotation() -> None:
 
 
 def test_standard_webhooks_verification() -> None:
-    secret = "whsec_dGVzdHNlY3JldGtleWZvcnBldHdlYmhvb2tzMTIzNDU="
+    secret = "whsec_" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
     wh = Webhook(secret)
     ts = int(time.time())
     wh_id = "msg_test_001"
