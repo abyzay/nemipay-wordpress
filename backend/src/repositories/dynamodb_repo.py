@@ -346,7 +346,7 @@ class DynamoDBRepository:
         error_message: str | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
-        status_val = codi_status.value if isinstance(codi_status, BankAccountCodiStatus) else str(codi_status)
+        status_val = codi_status.value if isinstance(codi_status, BankAccountCodiStatus) else codi_status
         update_expr = "SET #cs = :cs, #err = :err, #upd = :upd"
         names = {"#cs": "codi_status", "#err": "error_message", "#upd": "updated_at"}
         values: dict[str, Any] = {

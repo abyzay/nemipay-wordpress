@@ -134,7 +134,7 @@ final class AdminRestController
                 'storeName' => $storeName,
                 'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
                 'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
-                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.2',
+                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.3',
             ];
 
             $res = $this->awsClient->register_tenant($payload);
@@ -736,7 +736,7 @@ final class AdminRestController
             'hposEnabled' => $hposEnabled,
             'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
             'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
-            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.2',
+            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.3',
             'siteUrl' => $siteUrl,
             'storeName' => function_exists('get_bloginfo') ? (string) get_bloginfo('name') : '',
             'isHttps' => function_exists('is_ssl') ? is_ssl() : str_starts_with($siteUrl, 'https://'),
