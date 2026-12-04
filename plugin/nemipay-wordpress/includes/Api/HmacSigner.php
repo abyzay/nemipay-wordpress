@@ -128,10 +128,60 @@ final class HmacSigner
 
     public function claim_nonce(string $tenantId, string $nonce, int $ttlSeconds = 600): bool
     {
+        $key = 'nemipay_nonce_' . substr(hash('sha256', $tenantId . '|' . $nonce), 0, 32);
+
+        if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache() && function_exists('wp_cache_add')) {
+            return (bool) wp_cache_add($key, '1', 'nemipay_nonces', $ttlSeconds);
+        }
+
+        if (isset($GLOBALS['wpdb']) && $GLOBALS['wpdb'] instanceof \wpdb) {
+            $wpdb = $GLOBALS['wpdb'];
+            $now = time();
+            $optionName = '_transient_' . $key;
+            $timeoutName = '_transient_timeout_' . $key;
+
+            // Remove expired lock rows if any before atomic insert
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $existingTimeout = $wpdb->get_var(
+                $wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $timeoutName)
+            );
+            if ($existingTimeout !== null && (int) $existingTimeout < $now) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name IN (%s, %s)",
+                        $optionName,
+                        $timeoutName
+                    )
+                );
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $inserted = $wpdb->query(
+                $wpdb->prepare(
+                    "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                    $optionName,
+                    '1'
+                )
+            );
+            if ((int) $inserted !== 1) {
+                return false;
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->query(
+                $wpdb->prepare(
+                    "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)",
+                    $timeoutName,
+                    (string) ($now + max(1, $ttlSeconds))
+                )
+            );
+            return true;
+        }
+
         if (!function_exists('get_transient') || !function_exists('set_transient')) {
             return true;
         }
-        $key = 'nemipay_nonce_' . substr(hash('sha256', $tenantId . '|' . $nonce), 0, 32);
         if (get_transient($key) !== false) {
             return false;
         }

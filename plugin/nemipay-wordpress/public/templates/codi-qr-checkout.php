@@ -40,7 +40,8 @@ defined('ABSPATH') || exit;
         <div class="nemipay-checkout-grid">
             <div class="nemipay-qr-stage">
                 <div class="nemipay-qr-frame" id="nemipay-qr-frame">
-                    <?php if ($qrImage !== '') : ?>
+                    <?php $validQrImage = $qrImage !== '' && preg_match('/^[A-Za-z0-9+\/=\r\n]+$/', $qrImage) === 1; ?>
+                    <?php if ($validQrImage) : ?>
                         <img
                             id="nemipay-qr-img"
                             class="nemipay-qr-img"

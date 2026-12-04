@@ -6,6 +6,7 @@ from typing import Any
 
 from handlers.container import AppContainer, get_container
 from handlers.http_utils import error_response, get_raw_body, handle_exception, json_response
+from security.crypto_utils import is_valid_webhook_token
 
 
 def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
@@ -23,6 +24,9 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
 
         if not webhook_token:
             return error_response(400, "MISSING_WEBHOOK_TOKEN", "Webhook token faltante.")
+
+        if not is_valid_webhook_token(str(webhook_token)):
+            return error_response(404, "WEBHOOK_ENDPOINT_NOT_FOUND", "Unknown webhook endpoint.")
 
         raw_body = get_raw_body(event)
         headers = {

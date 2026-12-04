@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from aws_lambda_powertools import Logger
 
 from handlers.container import AppContainer, get_container
+from security.crypto_utils import is_valid_tenant_id
 from security.hmac_auth import HEADER_TENANT_ID, HmacAuthError, verify_hmac_request
 
 logger = Logger(service="nemipay-authorizer")
@@ -60,7 +61,7 @@ def authorize_event(event: dict[str, Any], container: AppContainer, now_epoch: i
     headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items() if v is not None}
     tenant_id = headers.get(HEADER_TENANT_ID, "").strip()
 
-    if not tenant_id:
+    if not tenant_id or not is_valid_tenant_id(tenant_id):
         return _build_policy("anonymous", "Deny", method_arn)
 
     secrets = container.secrets_repo.get_tenant_secrets(tenant_id)
@@ -107,18 +108,10 @@ def authorize_event(event: dict[str, Any], container: AppContainer, now_epoch: i
         logger.warning("Replay nonce rejected", extra={"tenant_id": verified.tenant_id})
         return _build_policy(verified.tenant_id, "Deny", method_arn)
 
-    # Allow all routes on this stage for this authenticated tenant to avoid ARN caching bugs across HTTP verbs
-    arn_parts = method_arn.split(":")
-    if len(arn_parts) >= 6:
-        api_gw_part = arn_parts[5].split("/")
-        wildcard_arn = ":".join(arn_parts[:5]) + ":" + "/".join(api_gw_part[:2]) + "/*/*"
-    else:
-        wildcard_arn = method_arn
-
     return _build_policy(
         verified.tenant_id,
         "Allow",
-        wildcard_arn,
+        method_arn,
         tenant_id=verified.tenant_id,
         content_sha256=verified.content_sha256,
     )

@@ -91,6 +91,25 @@
             .replace(/'/g, '&#39;');
     }
 
+    function safeUrl(url) {
+        if (!url || typeof url !== 'string') {
+            return '';
+        }
+        var trimmed = url.trim();
+        if (trimmed.startsWith('/')) {
+            return trimmed;
+        }
+        try {
+            var parsed = new URL(trimmed, window.location.origin);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                return parsed.href;
+            }
+        } catch (e) {
+            return '';
+        }
+        return '';
+    }
+
     function formatMxnFromCents(cents) {
         var amount = Number(cents || 0) / 100;
         try {
@@ -106,7 +125,7 @@
         }
         var dt = new Date(iso);
         if (isNaN(dt.getTime())) {
-            return escHtml(iso);
+            return String(iso);
         }
         return dt.toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
     }
@@ -236,6 +255,7 @@
                 });
                 state.wizardStep = incomplete ? incomplete.id : 6;
             }
+            render();
             if (state.tab === 'overview' && data.connected) {
                 return loadAnalytics().then(render);
             }
@@ -245,7 +265,6 @@
             if (state.tab === 'tools') {
                 return loadDiagnostics().then(render);
             }
-            render();
         }).catch(function (err) {
             root.innerHTML = '<div class="np-content"><div class="np-banner is-danger"><div class="np-banner-text"><strong>Error cargando NemiPay</strong><span>' + escHtml(err.message) + '</span></div></div></div>';
         });
@@ -466,7 +485,7 @@
                     + activityIconForStatus(c.status)
                     + '<div>'
                     + '<strong>Pedido #' + escHtml(c.wcOrderNumber || c.wcOrderId) + '</strong>'
-                    + '<div class="np-card-sub">' + escHtml(c.customerName || 'Cliente') + ' · ' + formatDateTime(c.createdAt) + '</div>'
+                    + '<div class="np-card-sub">' + escHtml(c.customerName || 'Cliente') + ' · ' + escHtml(formatDateTime(c.createdAt)) + '</div>'
                     + '</div>'
                     + '</div>'
                     + '<div class="np-activity-right">'
@@ -516,8 +535,9 @@
             rowsHtml = '<tr><td colspan="8" class="np-empty">No se encontraron transacciones con esos filtros.</td></tr>';
         } else {
             rowsHtml = state.charges.items.map(function (item) {
-                var orderLink = item.orderEditUrl
-                    ? '<a href="' + escHtml(item.orderEditUrl) + '">#' + escHtml(item.wcOrderNumber || item.wcOrderId) + '</a>'
+                var editHref = safeUrl(item.orderEditUrl);
+                var orderLink = editHref
+                    ? '<a href="' + escHtml(editHref) + '">#' + escHtml(item.wcOrderNumber || item.wcOrderId) + '</a>'
                     : '#' + escHtml(item.wcOrderNumber || item.wcOrderId);
                 return '<tr>'
                     + '<td class="np-mono">' + escHtml(item.chargeId) + '</td>'
@@ -589,7 +609,7 @@
             + '<div class="np-field"><label>Descripción</label><textarea rows="2" class="np-textarea" id="np-gw-desc">' + escHtml(wc.gatewayDescription) + '</textarea></div>'
             + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">'
             + '<button type="submit" class="np-btn np-btn-primary">Guardar método WooCommerce</button>'
-            + '<a class="np-btn np-btn-ghost np-btn-sm" href="' + escHtml(wc.wcSettingsUrl) + '">Abrir en WooCommerce</a>'
+            + '<a class="np-btn np-btn-ghost np-btn-sm" href="' + escHtml(safeUrl(wc.wcSettingsUrl) || '#') + '">Abrir en WooCommerce</a>'
             + '</div></form></div>'
 
             + '<div class="np-card">'
@@ -758,7 +778,7 @@
             + '<div style="display:flex;gap:10px;flex-wrap:wrap;">'
             + '<button type="button" class="np-btn np-btn-primary np-btn-sm" id="np-modal-sync-btn" data-charge-id="' + escHtml(c.chargeId) + '">Sincronizar con Pey</button>'
             + (c.status === 'AWAITING_PAYMENT' ? '<button type="button" class="np-btn np-btn-danger np-btn-sm" id="np-modal-cancel-btn" data-charge-id="' + escHtml(c.chargeId) + '">Cancelar cobro</button>' : '')
-            + (c.orderEditUrl ? '<a class="np-btn np-btn-ghost np-btn-sm" href="' + escHtml(c.orderEditUrl) + '">Abrir pedido WooCommerce</a>' : '')
+            + (safeUrl(c.orderEditUrl) ? '<a class="np-btn np-btn-ghost np-btn-sm" href="' + escHtml(safeUrl(c.orderEditUrl)) + '">Abrir pedido WooCommerce</a>' : '')
             + '</div></div></div>';
     }
 
@@ -1140,11 +1160,17 @@
         var toolTestBtn = document.getElementById('np-tool-test-conn');
         if (toolTestBtn) {
             toolTestBtn.addEventListener('click', function () {
+                toolTestBtn.disabled = true;
                 apiRequest('/test-connection', { method: 'POST', body: {} }).then(function (data) {
                     showToast((data.status && data.status.peyConnectivityMessage) || 'Prueba ejecutada.', data.status && data.status.peyConnectivityOk ? 'success' : 'error');
-                    return Promise.all([loadBootstrap(), loadDiagnostics()]);
+                    if (state.bootstrap && data.status) {
+                        state.bootstrap.status = data.status;
+                    }
+                    return loadDiagnostics();
                 }).then(render).catch(function (err) {
                     showToast(err.message, 'error');
+                }).finally(function () {
+                    toolTestBtn.disabled = false;
                 });
             });
         }

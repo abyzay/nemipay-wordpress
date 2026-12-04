@@ -18,6 +18,60 @@
   var expiresAtMs = cfg.expiresAt ? Date.parse(cfg.expiresAt) : 0;
   var stopped = false;
   var pollTimer = null;
+  var pollInFlight = false;
+  var pollStartedAt = Date.now();
+  var TERMINAL_STATUSES = {
+    CONFIRMED: true,
+    EXPIRED: true,
+    CANCELLED: true,
+    FAILED: true,
+    UNDER_REVIEW: true,
+  };
+
+  function isSafeSameOriginUrl(url) {
+    if (!url || typeof url !== 'string') {
+      return false;
+    }
+    try {
+      var parsed = new URL(url, window.location.origin);
+      return parsed.origin === window.location.origin && (parsed.protocol === 'https:' || parsed.protocol === 'http:');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isValidBase64Png(str) {
+    return typeof str === 'string' && str.length > 0 && /^[A-Za-z0-9+/=\r\n]+$/.test(str);
+  }
+
+  function nextPollDelayMs() {
+    var elapsedMs = Date.now() - pollStartedAt;
+    var base = Number(cfg.pollIntervalMs || 5000);
+    if (elapsedMs > 300000) {
+      return Math.max(base, 12000);
+    }
+    if (elapsedMs > 120000) {
+      return Math.max(base, 8000);
+    }
+    return base;
+  }
+
+  function clearPollTimer() {
+    if (pollTimer) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function scheduleNextPoll() {
+    clearPollTimer();
+    if (stopped || document.hidden) {
+      return;
+    }
+    pollTimer = window.setTimeout(function () {
+      pollStatus(false);
+    }, nextPollDelayMs());
+  }
 
   function setStatus(text, stateClass) {
     if (statusText) {
@@ -49,16 +103,24 @@
   }
 
   async function pollStatus(manual) {
-    if (stopped) {
+    if (stopped || pollInFlight) {
       return;
     }
+    pollInFlight = true;
+    clearPollTimer();
+
     if (manual && checkBtn) {
       checkBtn.disabled = true;
       setStatus(cfg.i18n.checking, '');
     }
 
+    var targetUrl = cfg.statusUrl;
+    if (manual) {
+      targetUrl += (targetUrl.indexOf('?') === -1 ? '?' : '&') + 'force=1';
+    }
+
     try {
-      var res = await window.fetch(cfg.statusUrl, {
+      var res = await window.fetch(targetUrl, {
         method: 'GET',
         credentials: 'same-origin',
         headers: {
@@ -75,11 +137,9 @@
         expiresAtMs = Date.parse(data.expiresAt);
       }
 
-      if (data.paid && data.redirectUrl) {
+      if (data.paid && isSafeSameOriginUrl(data.redirectUrl)) {
         stopped = true;
-        if (pollTimer) {
-          window.clearInterval(pollTimer);
-        }
+        clearPollTimer();
         setStatus(cfg.i18n.confirmed, 'is-confirmed');
         window.setTimeout(function () {
           window.location.assign(data.redirectUrl);
@@ -87,25 +147,33 @@
         return;
       }
 
-      if (data.status === 'EXPIRED') {
+      if (data.status && TERMINAL_STATUSES[data.status]) {
+        stopped = true;
+        clearPollTimer();
         setStatus(cfg.i18n.expired, 'is-expired');
-      } else {
-        setStatus(cfg.i18n.waiting, '');
+        return;
       }
+
+      setStatus(cfg.i18n.waiting, '');
     } catch (e) {
       setStatus(cfg.i18n.error, '');
     } finally {
+      pollInFlight = false;
       if (manual && checkBtn) {
         checkBtn.disabled = false;
+      }
+      if (!stopped) {
+        scheduleNextPoll();
       }
     }
   }
 
   async function regenerateQr() {
-    if (stopped || !regenBtn) {
+    if (!regenBtn) {
       return;
     }
     regenBtn.disabled = true;
+    clearPollTimer();
     setStatus(cfg.i18n.regenerating, '');
 
     try {
@@ -117,14 +185,17 @@
           Accept: 'application/json',
         },
       });
+      if (!res.ok) {
+        throw new Error('HTTP ' + res.status);
+      }
       var data = await res.json();
-      if (data.paid && data.redirectUrl) {
+      if (data.paid && isSafeSameOriginUrl(data.redirectUrl)) {
         stopped = true;
         setStatus(cfg.i18n.confirmed, 'is-confirmed');
         window.location.assign(data.redirectUrl);
         return;
       }
-      if (data.qrImage && qrImg) {
+      if (isValidBase64Png(data.qrImage) && qrImg) {
         qrImg.src = 'data:image/png;base64,' + data.qrImage;
         qrImg.classList.remove('nemipay-hidden');
         if (qrPlaceholder) {
@@ -135,7 +206,10 @@
         expiresAtMs = Date.parse(data.expiresAt);
         updateCountdown();
       }
+      stopped = false;
+      pollStartedAt = Date.now();
       setStatus(cfg.i18n.waiting, '');
+      scheduleNextPoll();
     } catch (e) {
       setStatus(cfg.i18n.error, '');
     } finally {
@@ -153,9 +227,18 @@
     regenBtn.addEventListener('click', regenerateQr);
   }
 
+  document.addEventListener('visibilitychange', function () {
+    if (stopped) {
+      return;
+    }
+    if (document.hidden) {
+      clearPollTimer();
+    } else {
+      pollStatus(false);
+    }
+  });
+
   updateCountdown();
   window.setInterval(updateCountdown, 1000);
-  pollTimer = window.setInterval(function () {
-    pollStatus(false);
-  }, cfg.pollIntervalMs || 4000);
+  scheduleNextPoll();
 })();

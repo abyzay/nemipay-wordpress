@@ -50,7 +50,10 @@ class PeyClient:
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
-        self._client = http_client
+        self._client = http_client or httpx.Client(
+            timeout=timeout_seconds,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
+        )
 
     def create_codi_qr(self, api_key: str, req: PeyCreateQrRequest) -> PeyCreateQrResponse:
         data = self._request(
@@ -153,24 +156,14 @@ class PeyClient:
         }
 
         try:
-            if self._client is not None:
-                resp = self._client.request(
-                    method=method,
-                    url=url,
-                    headers=headers,
-                    json=json_body,
-                    params=params,
-                    timeout=self._timeout,
-                )
-            else:
-                with httpx.Client(timeout=self._timeout) as client:
-                    resp = client.request(
-                        method=method,
-                        url=url,
-                        headers=headers,
-                        json=json_body,
-                        params=params,
-                    )
+            resp = self._client.request(
+                method=method,
+                url=url,
+                headers=headers,
+                json=json_body,
+                params=params,
+                timeout=self._timeout,
+            )
         except httpx.TimeoutException as exc:
             raise PeyApiError(504, "TIMEOUT", "Pey API request timed out.") from exc
         except httpx.HTTPError as exc:

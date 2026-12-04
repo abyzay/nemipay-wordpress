@@ -9,6 +9,8 @@ import uuid
 
 _CLABE_RE = re.compile(r"^[0-9]{18}$")
 _CLABE_WEIGHTS = (3, 7, 1)
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_WEBHOOK_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 
 def sha256_hex(data: str | bytes) -> str:
@@ -42,3 +44,15 @@ def is_valid_uuid(value: str) -> bool:
         return str(parsed) == value.lower()
     except (ValueError, AttributeError, TypeError):
         return False
+
+
+def is_valid_tenant_id(value: str) -> bool:
+    return isinstance(value, str) and bool(_IDENTIFIER_RE.match(value))
+
+
+def is_valid_resource_id(value: str) -> bool:
+    return isinstance(value, str) and bool(_IDENTIFIER_RE.match(value))
+
+
+def is_valid_webhook_token(value: str) -> bool:
+    return isinstance(value, str) and bool(_WEBHOOK_TOKEN_RE.match(value))

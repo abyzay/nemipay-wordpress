@@ -64,6 +64,10 @@ final class OrderStatusController
             return new \WP_Error('rest_forbidden', __('Clave de pedido inválida.', 'nemipay-wordpress'), ['status' => 403]);
         }
 
+        if (method_exists($order, 'get_payment_method') && (string) $order->get_payment_method() !== 'nemipay_codi') {
+            return new \WP_Error('rest_forbidden', __('Método de pago incompatible.', 'nemipay-wordpress'), ['status' => 403]);
+        }
+
         return true;
     }
 
@@ -74,8 +78,18 @@ final class OrderStatusController
             return new \WP_REST_Response(['error' => 'Pedido no encontrado'], 404);
         }
 
+        $force = (string) $request->get_param('force') === '1';
+        if ($force && function_exists('get_transient') && function_exists('set_transient')) {
+            $manualCdKey = 'nemipay_manual_cd_' . $order->get_id();
+            if (get_transient($manualCdKey) !== false) {
+                $force = false;
+            } else {
+                set_transient($manualCdKey, '1', 3);
+            }
+        }
+
         try {
-            $result = $this->paymentService->sync_order_status($order);
+            $result = $this->paymentService->sync_order_status($order, $force);
             return new \WP_REST_Response($result, 200);
         } catch (\Throwable $e) {
             $this->logger->warning('Failed syncing order status', ['order_id' => $order->get_id(), 'error' => $e->getMessage()]);
@@ -108,6 +122,24 @@ final class OrderStatusController
             );
         }
 
+        if (!in_array((string) $order->get_status(), ['pending', 'failed'], true)) {
+            return new \WP_REST_Response(
+                ['error' => __('El estado actual del pedido no permite generar un nuevo QR.', 'nemipay-wordpress')],
+                409
+            );
+        }
+
+        if (function_exists('get_transient') && function_exists('set_transient')) {
+            $regenCdKey = 'nemipay_regen_cd_' . $order->get_id();
+            if (get_transient($regenCdKey) !== false) {
+                return new \WP_REST_Response(
+                    ['error' => __('Espera unos segundos antes de generar otro código QR.', 'nemipay-wordpress')],
+                    429
+                );
+            }
+            set_transient($regenCdKey, '1', 15);
+        }
+
         try {
             $charge = $this->paymentService->create_or_reuse_charge_for_order($order, true);
             return new \WP_REST_Response(
@@ -121,7 +153,11 @@ final class OrderStatusController
                 200
             );
         } catch (\Throwable $e) {
-            return new \WP_REST_Response(['error' => $e->getMessage()], 502);
+            $this->logger->error('QR regeneration failed', ['order_id' => $order->get_id(), 'error' => $e->getMessage()]);
+            return new \WP_REST_Response(
+                ['error' => __('No pudimos generar un nuevo código QR CoDi en este momento.', 'nemipay-wordpress')],
+                502
+            );
         }
     }
 }

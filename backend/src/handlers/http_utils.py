@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from security.crypto_utils import is_valid_tenant_id
 from services.exceptions import DomainError
 
 
@@ -44,12 +45,29 @@ def get_header(event: dict[str, Any], name: str) -> str | None:
     return None
 
 
+def parse_int_query_param(
+    query: dict[str, Any],
+    name: str,
+    default: int,
+    min_value: int,
+    max_value: int,
+) -> int:
+    raw = query.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        parsed = int(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        raise DomainError(400, "VALIDATION_ERROR", f"Parámetro '{name}' inválido.") from exc
+    return max(min_value, min(max_value, parsed))
+
+
 def get_authorized_tenant_id(event: dict[str, Any]) -> str:
     """Read tenant_id strictly from API Gateway authorizer context and bind body SHA-256."""
     authorizer = (event.get("requestContext") or {}).get("authorizer") or {}
     tenant_id = authorizer.get("tenantId") or authorizer.get("principalId")
-    if not tenant_id:
-        raise DomainError(401, "UNAUTHORIZED", "Missing verified tenant context.")
+    if not tenant_id or not is_valid_tenant_id(str(tenant_id)):
+        raise DomainError(401, "UNAUTHORIZED", "Missing or invalid verified tenant context.")
 
     expected_sha256 = authorizer.get("contentSha256")
     if expected_sha256:
@@ -70,6 +88,9 @@ def json_response(status_code: int, payload: Any) -> dict[str, Any]:
         "headers": {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
         },
         "body": json.dumps(payload, default=str),
     }
@@ -90,6 +111,6 @@ def handle_exception(exc: Exception) -> dict[str, Any]:
             400,
             "VALIDATION_ERROR",
             "Datos de entrada inválidos.",
-            {"issues": exc.errors()},
+            {"issues": exc.errors(include_input=False, include_url=False)},
         )
     return error_response(500, "INTERNAL_SERVER_ERROR", "Error interno del servidor.")

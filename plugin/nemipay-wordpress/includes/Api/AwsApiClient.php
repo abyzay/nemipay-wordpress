@@ -52,9 +52,10 @@ final class AwsApiClient
     /**
      * @return array<string, mixed>
      */
-    public function get_tenant_status(): array
+    public function get_tenant_status(bool $checkPey = true): array
     {
-        return $this->request('GET', '/v1/tenants/me/status', [], null, true);
+        $query = $checkPey ? [] : ['check_pey' => '0'];
+        return $this->request('GET', '/v1/tenants/me/status', $query, null, true);
     }
 
     /**
@@ -112,6 +113,7 @@ final class AwsApiClient
      */
     public function get_charge(string $chargeId, bool $sync = false): array
     {
+        $this->assert_safe_identifier($chargeId, 'chargeId');
         $query = $sync ? ['sync' => '1'] : [];
         return $this->request('GET', '/v1/tenants/me/charges/' . rawurlencode($chargeId), $query, null, true);
     }
@@ -121,6 +123,7 @@ final class AwsApiClient
      */
     public function cancel_charge(string $chargeId): array
     {
+        $this->assert_safe_identifier($chargeId, 'chargeId');
         return $this->request('POST', '/v1/tenants/me/charges/' . rawurlencode($chargeId) . '/cancel', [], [], true);
     }
 
@@ -140,6 +143,13 @@ final class AwsApiClient
         return $this->request('GET', '/v1/tenants/me/diagnostics/audit-logs', ['limit' => (string) $limit], null, true);
     }
 
+    private function assert_safe_identifier(string $value, string $label): void
+    {
+        if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $value)) {
+            throw new \InvalidArgumentException(sprintf('Identificador %s inválido.', $label), 400);
+        }
+    }
+
     /**
      * @param array<string, string> $query
      * @param array<string, mixed>|null $jsonBody
@@ -154,7 +164,7 @@ final class AwsApiClient
         bool $authenticated,
         array $extraHeaders = []
     ): array {
-        $baseUrl = $this->options->get_api_base_url();
+        $baseUrl = OptionsRepository::validate_api_base_url($this->options->get_api_base_url());
 
         // Sort query parameters and encode with RFC1738 so canonical string matches Python urlencode(sorted_items)
         $pathWithQuery = $path;
@@ -180,6 +190,7 @@ final class AwsApiClient
         $headers = [
             'Accept' => 'application/json',
             'Content-Type' => 'application/json',
+            'User-Agent' => 'NemiPay-WooCommerce/' . (defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1'),
         ];
 
         if ($authenticated) {
@@ -203,7 +214,7 @@ final class AwsApiClient
                 'method' => strtoupper($method),
                 'timeout' => 15,
                 'redirection' => 0,
-                'sslverify' => !str_starts_with($baseUrl, 'http://localhost'),
+                'sslverify' => !OptionsRepository::is_local_dev_url($baseUrl),
                 'headers' => $headers,
                 'body' => $rawBody !== '' ? $rawBody : null,
             ]

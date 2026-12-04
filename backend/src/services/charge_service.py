@@ -19,17 +19,16 @@ from models.common import (
     normalize_codi_concept,
     normalize_num_ref,
     utc_now_epoch,
-    utc_now_iso,
 )
 from models.pey import PeyCreateQrRequest
 from repositories.dynamodb_repo import DynamoDBRepository
 from repositories.secrets_repo import SecretsRepository
-from security.crypto_utils import is_valid_uuid, sha256_hex
+from security.crypto_utils import is_valid_resource_id, is_valid_uuid, sha256_hex
 from services.exceptions import DomainError
 from services.reconcile_service import ReconcileService
 
 
-def to_charge_dto(item: dict[str, Any]) -> ChargeDto:
+def to_charge_dto(item: dict[str, Any], include_qr: bool = True) -> ChargeDto:
     return ChargeDto(
         chargeId=str(item["charge_id"]),
         wcOrderId=str(item["wc_order_id"]),
@@ -42,8 +41,8 @@ def to_charge_dto(item: dict[str, Any]) -> ChargeDto:
         peyCodiQrId=item.get("pey_codi_qr_id"),
         peyTransactionId=item.get("pey_transaction_id"),
         peyTrackingKey=item.get("pey_tracking_key"),
-        qrString=item.get("qr_string"),
-        qrImage=item.get("qr_image"),
+        qrString=item.get("qr_string") if include_qr else None,
+        qrImage=item.get("qr_image") if include_qr else None,
         expiresAt=str(item["expires_at"]),
         paidAt=item.get("paid_at"),
         paidAfterExpiry=bool(item.get("paid_after_expiry", False)),
@@ -126,6 +125,8 @@ class ChargeService:
         profile = self._repo.get_tenant_profile(tenant_id)
         if not profile:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
+        if str(profile.get("status") or "ACTIVE").upper() != "ACTIVE":
+            raise DomainError(403, "TENANT_SUSPENDED", "La cuenta del comercio no está activa.")
 
         secrets = self._secrets.get_tenant_secrets(tenant_id)
         if not secrets or not secrets.pey_api_key:
@@ -295,6 +296,8 @@ class ChargeService:
         return to_charge_dto(updated or created_record), True
 
     def get_charge(self, tenant_id: str, charge_id: str, sync: bool = False) -> ChargeDto:
+        if not is_valid_resource_id(charge_id):
+            raise DomainError(400, "INVALID_CHARGE_ID", "Identificador de cobro inválido.")
         charge = self._repo.get_charge(tenant_id, charge_id)
         if not charge:
             raise DomainError(404, "CHARGE_NOT_FOUND", "Cobro no encontrado.")
@@ -327,21 +330,31 @@ class ChargeService:
         limit: int = 25,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        items, next_cursor = self._repo.list_charges(
-            tenant_id=tenant_id,
-            status=status,
-            date_from=date_from,
-            date_to=date_to,
-            query_text=query_text,
-            limit=limit,
-            cursor=cursor,
-        )
+        try:
+            items, next_cursor = self._repo.list_charges(
+                tenant_id=tenant_id,
+                status=status,
+                date_from=date_from,
+                date_to=date_to,
+                query_text=query_text,
+                limit=limit,
+                cursor=cursor,
+            )
+        except ValueError as exc:
+            code = str(exc)
+            if code == "INVALID_CURSOR":
+                raise DomainError(400, "INVALID_CURSOR", "El cursor de paginación es inválido.") from exc
+            if code == "INVALID_STATUS":
+                raise DomainError(400, "INVALID_STATUS", "El estado solicitado es inválido.") from exc
+            raise DomainError(400, "VALIDATION_ERROR", "Parámetros de consulta inválidos.") from exc
         return {
-            "items": [to_charge_dto(item).model_dump() for item in items],
+            "items": [to_charge_dto(item, include_qr=False).model_dump() for item in items],
             "nextCursor": next_cursor,
         }
 
     def cancel_charge(self, tenant_id: str, charge_id: str) -> ChargeDto:
+        if not is_valid_resource_id(charge_id):
+            raise DomainError(400, "INVALID_CHARGE_ID", "Identificador de cobro inválido.")
         charge = self._repo.get_charge(tenant_id, charge_id)
         if not charge:
             raise DomainError(404, "CHARGE_NOT_FOUND", "Cobro no encontrado.")

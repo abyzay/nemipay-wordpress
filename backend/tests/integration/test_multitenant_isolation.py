@@ -15,8 +15,8 @@ from conftest import (
     register_sample_tenant,
     sign_standard_webhook,
 )
-from handlers import authorizer, charges, pey_webhook, tenants
-from models.api import RotateCredentialsRequest
+from handlers import analytics, authorizer, charges, pey_webhook, tenants
+from models.api import RegisterTenantRequest, RotateCredentialsRequest, UpdatePeyConfigRequest
 from security.hmac_auth import sign_request
 
 
@@ -239,3 +239,224 @@ def test_apigw_request_authorizer_omits_body_and_handler_verifies_body_hash(aws_
     )
     assert tampered_resp["statusCode"] == 401
     assert json.loads(tampered_resp["body"])["error"]["code"] == "BODY_HASH_MISMATCH"
+
+
+@respx.mock
+def test_cross_tenant_cursor_idor_invalid_params_and_qr_omission(aws_env) -> None:
+    respx.get("https://api.pey.mx/transaction/api-key").mock(
+        return_value=httpx.Response(200, json={"items": [], "nextToken": None})
+    )
+    respx.post("https://api.pey.mx/codi/qr").mock(
+        side_effect=[
+            httpx.Response(201, json={"id": "qr_cur_a", "qrString": '{"IDC":"qr_cur_a"}', "qrImage": "QUFB"}),
+            httpx.Response(201, json={"id": "qr_cur_b1", "qrString": '{"IDC":"qr_cur_b1"}', "qrImage": "QkJC"}),
+            httpx.Response(201, json={"id": "qr_cur_b2", "qrString": '{"IDC":"qr_cur_b2"}', "qrImage": "Q0ND"}),
+        ]
+    )
+
+    tenant_a = register_sample_tenant(aws_env, "https://tienda-cur-a.mx", "Tienda Cur A", "pey_cur_a")
+    tenant_b = register_sample_tenant(aws_env, "https://tienda-cur-b.mx", "Tienda Cur B", "pey_cur_b")
+
+    create_a = charges.dispatch(
+        make_apigw_event(
+            "POST",
+            "/v1/tenants/me/charges",
+            tenant_id=tenant_a.tenant_id,
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+            body={"wcOrderId": "11", "wcOrderNumber": "11", "wcOrderKey": "k11", "amountCents": 1000},
+        ),
+        aws_env,
+    )
+    assert create_a["statusCode"] == 201
+    assert json.loads(create_a["body"])["qrImage"] == "QUFB"
+
+    for oid in ("21", "22"):
+        r = charges.dispatch(
+            make_apigw_event(
+                "POST",
+                "/v1/tenants/me/charges",
+                tenant_id=tenant_b.tenant_id,
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+                body={"wcOrderId": oid, "wcOrderNumber": oid, "wcOrderKey": f"k{oid}", "amountCents": 2000},
+            ),
+            aws_env,
+        )
+        assert r["statusCode"] == 201
+
+    # Tenant B page 1 (limit=1) produces cursor belonging to Tenant B
+    page1_b = charges.dispatch(
+        make_apigw_event("GET", "/v1/tenants/me/charges", tenant_id=tenant_b.tenant_id, query={"limit": "1"}),
+        aws_env,
+    )
+    assert page1_b["statusCode"] == 200
+    body_b = json.loads(page1_b["body"])
+    assert len(body_b["items"]) == 1
+    assert body_b["items"][0]["qrImage"] is None
+    assert body_b["items"][0]["qrString"] is None
+    cursor_b = body_b["nextCursor"]
+    assert cursor_b
+
+    # Tenant A attempting to replay Tenant B's cursor MUST be rejected with 400 INVALID_CURSOR
+    forged_cursor_resp = charges.dispatch(
+        make_apigw_event(
+            "GET",
+            "/v1/tenants/me/charges",
+            tenant_id=tenant_a.tenant_id,
+            query={"cursor": cursor_b},
+        ),
+        aws_env,
+    )
+    assert forged_cursor_resp["statusCode"] == 400
+    assert json.loads(forged_cursor_resp["body"])["error"]["code"] == "INVALID_CURSOR"
+
+    # Invalid query params return 400 instead of 500
+    bad_limit = charges.dispatch(
+        make_apigw_event("GET", "/v1/tenants/me/charges", tenant_id=tenant_a.tenant_id, query={"limit": "abc"}),
+        aws_env,
+    )
+    assert bad_limit["statusCode"] == 400
+    bad_status = charges.dispatch(
+        make_apigw_event("GET", "/v1/tenants/me/charges", tenant_id=tenant_a.tenant_id, query={"status": "HACKED"}),
+        aws_env,
+    )
+    assert bad_status["statusCode"] == 400
+    bad_days = analytics.dispatch(
+        make_apigw_event("GET", "/v1/tenants/me/analytics/summary", tenant_id=tenant_a.tenant_id, query={"days": "xyz"}),
+        aws_env,
+    )
+    assert bad_days["statusCode"] == 400
+
+    # Authorizer rejects path traversal tenant_id before touching Secrets Manager
+    denied_traversal = authorizer.authorize_event(
+        {
+            "httpMethod": "GET",
+            "path": "/v1/tenants/me/charges",
+            "headers": {"X-NemiPay-Tenant-Id": "../other"},
+            "methodArn": "arn:aws:execute-api:us-east-1:123:api/test/GET/v1/tenants/me/charges",
+        },
+        aws_env,
+    )
+    assert denied_traversal["policyDocument"]["Statement"][0]["Effect"] == "Deny"
+
+
+@respx.mock
+def test_suspended_tenant_webhook_mismatch_secret_refresh_and_status_fast_path(aws_env) -> None:
+    api_key_route = respx.get("https://api.pey.mx/transaction/api-key").mock(
+        return_value=httpx.Response(200, json={"items": [], "nextToken": None})
+    )
+    respx.post("https://api.pey.mx/codi/qr").mock(
+        return_value=httpx.Response(201, json={"id": "qr_susp_1", "qrString": '{"IDC":"qr_susp_1"}'})
+    )
+    tenant = register_sample_tenant(aws_env, "https://tienda-susp.mx", "Tienda Susp", "pey_susp_key")
+    other = register_sample_tenant(aws_env, "https://tienda-other.mx", "Tienda Other", "pey_other_key")
+
+    calls_before_fast = api_key_route.call_count
+    # Fast status check with check_pey=0 does NOT call Pey API
+    fast_status = tenants.dispatch(
+        make_apigw_event(
+            "GET",
+            "/v1/tenants/me/status",
+            tenant_id=tenant.tenant_id,
+            query={"check_pey": "0"},
+        ),
+        aws_env,
+    )
+    assert fast_status["statusCode"] == 200
+    assert json.loads(fast_status["body"])["tenantId"] == tenant.tenant_id
+    assert api_key_route.call_count == calls_before_fast
+
+    c_resp = charges.dispatch(
+        make_apigw_event(
+            "POST",
+            "/v1/tenants/me/charges",
+            tenant_id=tenant.tenant_id,
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+            body={"wcOrderId": "401", "wcOrderNumber": "401", "wcOrderKey": "k401", "amountCents": 5000},
+        ),
+        aws_env,
+    )
+    charge_id = json.loads(c_resp["body"])["chargeId"]
+
+    # Webhook signed by tenant but claiming externalMetadata.tenantId of another tenant is ignored
+    now = int(time.time())
+    mismatch_wh_body = json.dumps(
+        {
+            "type": "codi.qr.payment_received",
+            "amount": 50,
+            "codiQrId": "qr_susp_1",
+            "transactionId": "tx_mismatch_tenant",
+            "datePaid": now,
+            "metadata": {"externalMetadata": {"chargeId": charge_id, "tenantId": other.tenant_id}},
+        }
+    )
+    mismatch_headers = sign_standard_webhook(tenant.pey_webhook_secret, "msg_mismatch_tid", now, mismatch_wh_body)
+    mismatch_resp = pey_webhook.dispatch(
+        make_apigw_event(
+            "POST",
+            f"/v1/webhooks/pey/{tenant.webhook_token}",
+            body=mismatch_wh_body,
+            headers=mismatch_headers,
+            path_params={"webhook_token": tenant.webhook_token},
+        ),
+        aws_env,
+    )
+    assert mismatch_resp["statusCode"] == 200
+    assert json.loads(mismatch_resp["body"])["matched"] is False
+    assert aws_env.repo.get_charge(tenant.tenant_id, charge_id)["status"] == "AWAITING_PAYMENT"
+
+    # Suspend tenant -> creating charges and receiving webhooks return 403 TENANT_SUSPENDED
+    aws_env.repo.update_tenant_profile(tenant.tenant_id, {"status": "SUSPENDED"})
+    blocked_charge = charges.dispatch(
+        make_apigw_event(
+            "POST",
+            "/v1/tenants/me/charges",
+            tenant_id=tenant.tenant_id,
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+            body={"wcOrderId": "402", "wcOrderNumber": "402", "wcOrderKey": "k402", "amountCents": 5000},
+        ),
+        aws_env,
+    )
+    assert blocked_charge["statusCode"] == 403
+    assert json.loads(blocked_charge["body"])["error"]["code"] == "TENANT_SUSPENDED"
+
+    blocked_wh = pey_webhook.dispatch(
+        make_apigw_event(
+            "POST",
+            f"/v1/webhooks/pey/{tenant.webhook_token}",
+            body=mismatch_wh_body,
+            headers=mismatch_headers,
+            path_params={"webhook_token": tenant.webhook_token},
+        ),
+        aws_env,
+    )
+    assert blocked_wh["statusCode"] == 403
+
+
+def test_registration_ip_rate_limit(aws_env) -> None:
+    for idx in range(10):
+        resp = tenants.dispatch(
+            {
+                "httpMethod": "POST",
+                "path": "/v1/tenants/register",
+                "headers": {},
+                "body": json.dumps({"siteUrl": f"https://shop-{idx}.example.com", "storeName": f"Shop {idx}"}),
+                "isBase64Encoded": False,
+                "requestContext": {"stage": "test", "identity": {"sourceIp": "203.0.113.55"}},
+            },
+            aws_env,
+        )
+        assert resp["statusCode"] == 201
+
+    limited = tenants.dispatch(
+        {
+            "httpMethod": "POST",
+            "path": "/v1/tenants/register",
+            "headers": {},
+            "body": json.dumps({"siteUrl": "https://shop-11.example.com", "storeName": "Shop 11"}),
+            "isBase64Encoded": False,
+            "requestContext": {"stage": "test", "identity": {"sourceIp": "203.0.113.55"}},
+        },
+        aws_env,
+    )
+    assert limited["statusCode"] == 429
+    assert json.loads(limited["body"])["error"]["code"] == "RATE_LIMITED"

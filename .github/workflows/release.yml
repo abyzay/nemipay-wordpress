@@ -73,4 +73,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/nemipay-wordpress.zip \
             --title "NemiPay para WooCommerce ${GITHUB_REF_NAME}" \
+            --generate-notes \
             --notes "Lanzamiento ${GITHUB_REF_NAME} del plugin NemiPay para WooCommerce (cobros CoDi vía QR con Pey y backend serverless AWS)."

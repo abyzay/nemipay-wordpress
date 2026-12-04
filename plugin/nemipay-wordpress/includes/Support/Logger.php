@@ -10,7 +10,7 @@ final class Logger
 {
     public const SOURCE = 'nemipay-wordpress';
     private const RECENT_LOGS_OPTION = 'nemipay_recent_logs';
-    private const MAX_RECENT_LOGS = 100;
+    private const MAX_RECENT_LOGS = 50;
 
     private const SENSITIVE_TOKENS = [
         'secret',
@@ -75,7 +75,24 @@ final class Logger
             $wcLogger->log($level, $line, ['source' => self::SOURCE]);
         }
 
-        $this->appendRecentLog($level, $safeMessage, $safeContext);
+        if ($this->shouldPersistRecentLog($level)) {
+            $this->appendRecentLog($level, $safeMessage, $safeContext);
+        }
+    }
+
+    private function shouldPersistRecentLog(string $level): bool
+    {
+        $normalized = strtolower($level);
+        if ($normalized === 'warning' || $normalized === 'error') {
+            return true;
+        }
+        if (function_exists('get_option')) {
+            $settings = get_option('nemipay_settings', []);
+            if (is_array($settings) && !empty($settings['debug_logging'])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

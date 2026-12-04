@@ -124,7 +124,7 @@ final class WC_Gateway_NemiPay extends \WC_Payment_Gateway
                 'error' => $e->getMessage(),
             ]);
             wc_add_notice(
-                __('No pudimos generar el código QR CoDi en este momento: ', 'nemipay-wordpress') . $e->getMessage(),
+                __('No pudimos generar el código QR CoDi en este momento. Por favor intenta de nuevo.', 'nemipay-wordpress'),
                 'error'
             );
             return ['result' => 'failure'];
@@ -150,7 +150,11 @@ final class WC_Gateway_NemiPay extends \WC_Payment_Gateway
         try {
             $charge = $plugin->payment_service()->create_or_reuse_charge_for_order($order);
         } catch (\Throwable $e) {
-            $errorMessage = $e->getMessage();
+            $plugin->logger()->error('receipt_page QR generation failed', [
+                'order_id' => $order->get_id(),
+                'error' => $e->getMessage(),
+            ]);
+            $errorMessage = __('No pudimos generar el código QR CoDi en este momento. Haz clic en "Generar nuevo QR" o intenta más tarde.', 'nemipay-wordpress');
         }
 
         wp_enqueue_style(
@@ -182,7 +186,7 @@ final class WC_Gateway_NemiPay extends \WC_Payment_Gateway
                 ),
                 'nonce' => wp_create_nonce('wp_rest'),
                 'expiresAt' => (string) ($charge['expiresAt'] ?? ''),
-                'pollIntervalMs' => 4000,
+                'pollIntervalMs' => 5000,
                 'i18n' => [
                     'waiting' => __('Esperando confirmación del banco...', 'nemipay-wordpress'),
                     'checking' => __('Verificando pago con Pey...', 'nemipay-wordpress'),

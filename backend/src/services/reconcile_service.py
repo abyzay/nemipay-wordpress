@@ -46,6 +46,8 @@ class ReconcileService:
         charge: dict[str, Any],
         now_epoch: int | None = None,
     ) -> dict[str, Any]:
+        if str(charge.get("tenant_id", "")) != tenant_id:
+            return charge
         now = now_epoch if now_epoch is not None else utc_now_epoch()
         charge_id = str(charge["charge_id"])
         status = ChargeStatus(str(charge["status"]))
@@ -113,7 +115,7 @@ class ReconcileService:
             received_cents = pesos_to_cents(paid_tx.amount)
             expected_cents = int(charge["amount_cents"])
             if received_cents != expected_cents:
-                updated, _ = self._repo.transition_charge_status(
+                updated, transitioned = self._repo.transition_charge_status(
                     tenant_id=tenant_id,
                     charge_id=charge_id,
                     to_status=ChargeStatus.UNDER_REVIEW,
@@ -127,6 +129,19 @@ class ReconcileService:
                         "failure_reason": "AMOUNT_MISMATCH",
                     },
                 )
+                if transitioned and updated:
+                    self._enqueuer.enqueue(
+                        WpCallbackMessage(
+                            eventType="payment.under_review",
+                            tenantId=tenant_id,
+                            chargeId=charge_id,
+                            wcOrderId=str(updated["wc_order_id"]),
+                            wcOrderNumber=str(updated["wc_order_number"]),
+                            amountCents=received_cents,
+                            peyCodiQrId=str(pey_qr_id),
+                            peyTransactionId=paid_tx.id,
+                        )
+                    )
                 return updated or charge
 
             paid_at_iso = iso_from_epoch(paid_tx.datePaid) if paid_tx.datePaid else utc_now_iso()
@@ -207,11 +222,31 @@ class ReconcileService:
         errors = 0
 
         for status in (ChargeStatus.CREATING, ChargeStatus.AWAITING_PAYMENT):
-            candidates = self._repo.list_charges_for_reconciliation(status, limit=batch_size)
+            raw_candidates = self._repo.list_charges_for_reconciliation(
+                status, limit=max(batch_size, batch_size * 3)
+            )
+            # Fair round-robin interleaving across tenants so no single tenant starves others
+            by_tenant: dict[str, list[dict[str, Any]]] = {}
+            for item in raw_candidates:
+                tid = str(item.get("tenant_id") or "")
+                by_tenant.setdefault(tid, []).append(item)
+
+            candidates: list[dict[str, Any]] = []
+            while len(candidates) < batch_size and by_tenant:
+                empty_tenants: list[str] = []
+                for tid, queue in by_tenant.items():
+                    if queue:
+                        candidates.append(queue.pop(0))
+                        if len(candidates) >= batch_size:
+                            break
+                    if not queue:
+                        empty_tenants.append(tid)
+                for tid in empty_tenants:
+                    by_tenant.pop(tid, None)
+
             for charge in candidates:
                 scanned += 1
                 tenant_id = str(charge["tenant_id"])
-                charge_id = str(charge["charge_id"])
                 try:
                     before = str(charge["status"])
                     updated = self.reconcile_single_charge(tenant_id, charge, now_epoch=now)

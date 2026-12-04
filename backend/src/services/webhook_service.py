@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -16,7 +15,6 @@ from models.common import (
     ChargeStatus,
     iso_from_epoch,
     pesos_to_cents,
-    utc_now_epoch,
     utc_now_iso,
 )
 from models.pey import PeyBankAccountWebhookPayload, PeyQrWebhookPayload
@@ -82,6 +80,9 @@ class WebhookService:
             raise DomainError(404, "WEBHOOK_ENDPOINT_NOT_FOUND", "Unknown webhook endpoint.")
 
         tenant_id = str(profile["tenant_id"])
+        if str(profile.get("status") or "ACTIVE").upper() != "ACTIVE":
+            raise DomainError(403, "TENANT_SUSPENDED", "Tenant is not active.")
+
         secrets = self._secrets.get_tenant_secrets(tenant_id)
         if not secrets or not secrets.pey_webhook_secret:
             raise DomainError(401, "WEBHOOK_SECRET_NOT_CONFIGURED", "Webhook secret not configured.")
@@ -93,15 +94,38 @@ class WebhookService:
                 headers=headers,
             )
         except WebhookSignatureError as exc:
-            self._repo.write_audit_log(
-                tenant_id=tenant_id,
-                actor="pey_webhook",
-                action="webhook.signature_failed",
-                target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
-                result="REJECTED",
-                details={"reason": str(exc)},
-            )
-            raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(exc)) from exc
+            refreshed = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True)
+            if (
+                refreshed
+                and refreshed.pey_webhook_secret
+                and refreshed.pey_webhook_secret != secrets.pey_webhook_secret
+            ):
+                try:
+                    webhook_id, payload = verify_pey_webhook(
+                        secret=refreshed.pey_webhook_secret,
+                        raw_body=raw_body,
+                        headers=headers,
+                    )
+                except WebhookSignatureError as retry_exc:
+                    self._repo.write_audit_log(
+                        tenant_id=tenant_id,
+                        actor="pey_webhook",
+                        action="webhook.signature_failed",
+                        target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
+                        result="REJECTED",
+                        details={"reason": str(retry_exc)},
+                    )
+                    raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(retry_exc)) from retry_exc
+            else:
+                self._repo.write_audit_log(
+                    tenant_id=tenant_id,
+                    actor="pey_webhook",
+                    action="webhook.signature_failed",
+                    target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
+                    result="REJECTED",
+                    details={"reason": str(exc)},
+                )
+                raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(exc)) from exc
 
         event_type = str(payload.get("type") or "")
         claimed = self._repo.claim_webhook_event(
@@ -175,11 +199,23 @@ class WebhookService:
             raise DomainError(400, "INVALID_WEBHOOK_PAYLOAD", "Invalid QR payment payload.") from exc
 
         ext_meta = parsed.metadata.externalMetadata if parsed.metadata else None
+        meta_tenant_id = ext_meta.get("tenantId") if ext_meta else None
+        if meta_tenant_id and str(meta_tenant_id) != tenant_id:
+            self._repo.write_audit_log(
+                tenant_id=tenant_id,
+                actor="pey_webhook",
+                action="webhook.cross_tenant_mismatch",
+                target_id=parsed.codiQrId,
+                result="IGNORED",
+                details={"webhookId": webhook_id, "transactionId": parsed.transactionId},
+            )
+            return {"received": True, "matched": False}
+
         charge_id_hint = ext_meta.get("chargeId") if ext_meta else None
 
         charge = self._repo.get_charge(tenant_id, charge_id_hint) if charge_id_hint else None
         if not charge:
-            candidate = self._repo.find_charge_by_pey_qr_id(parsed.codiQrId)
+            candidate = self._repo.find_charge_by_pey_qr_id(parsed.codiQrId, tenant_id=tenant_id)
             if candidate and candidate.get("tenant_id") == tenant_id:
                 charge = candidate
 
@@ -197,7 +233,7 @@ class WebhookService:
         charge_id = str(charge["charge_id"])
         expected_qr_id = charge.get("pey_codi_qr_id")
         if expected_qr_id and expected_qr_id != parsed.codiQrId:
-            self._repo.transition_charge_status(
+            updated_mismatch, transitioned_mismatch = self._repo.transition_charge_status(
                 tenant_id=tenant_id,
                 charge_id=charge_id,
                 to_status=ChargeStatus.UNDER_REVIEW,
@@ -211,6 +247,19 @@ class WebhookService:
                     "failure_reason": "PEY_REFERENCE_MISMATCH",
                 },
             )
+            if transitioned_mismatch and updated_mismatch:
+                self._enqueuer.enqueue(
+                    WpCallbackMessage(
+                        eventType="payment.under_review",
+                        tenantId=tenant_id,
+                        chargeId=charge_id,
+                        wcOrderId=str(updated_mismatch["wc_order_id"]),
+                        wcOrderNumber=str(updated_mismatch["wc_order_number"]),
+                        amountCents=int(updated_mismatch["amount_cents"]),
+                        peyCodiQrId=parsed.codiQrId,
+                        peyTransactionId=parsed.transactionId,
+                    )
+                )
             self._repo.write_audit_log(
                 tenant_id=tenant_id,
                 actor="pey_webhook",
@@ -223,7 +272,7 @@ class WebhookService:
 
         expected_cents = int(charge["amount_cents"])
         if received_cents != expected_cents:
-            self._repo.transition_charge_status(
+            updated_amt, transitioned_amt = self._repo.transition_charge_status(
                 tenant_id=tenant_id,
                 charge_id=charge_id,
                 to_status=ChargeStatus.UNDER_REVIEW,
@@ -237,6 +286,19 @@ class WebhookService:
                     "failure_reason": "AMOUNT_MISMATCH",
                 },
             )
+            if transitioned_amt and updated_amt:
+                self._enqueuer.enqueue(
+                    WpCallbackMessage(
+                        eventType="payment.under_review",
+                        tenantId=tenant_id,
+                        chargeId=charge_id,
+                        wcOrderId=str(updated_amt["wc_order_id"]),
+                        wcOrderNumber=str(updated_amt["wc_order_number"]),
+                        amountCents=received_cents,
+                        peyCodiQrId=parsed.codiQrId,
+                        peyTransactionId=parsed.transactionId,
+                    )
+                )
             self._repo.write_audit_log(
                 tenant_id=tenant_id,
                 actor="pey_webhook",

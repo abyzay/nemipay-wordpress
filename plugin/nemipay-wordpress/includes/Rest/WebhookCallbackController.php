@@ -84,11 +84,25 @@ final class WebhookCallbackController
             return new \WP_REST_Response(['error' => 'Invalid JSON'], 400);
         }
 
+        $payloadTenantId = (string) ($payload['tenantId'] ?? '');
+        if ($payloadTenantId === '' || !hash_equals($expectedTenantId, $payloadTenantId)) {
+            $this->logger->warning('Rejected callback with mismatched payload tenantId');
+            return new \WP_REST_Response(['error' => 'Tenant mismatch'], 403);
+        }
+
         $orderId = absint($payload['wcOrderId'] ?? 0);
         $order = $orderId > 0 ? wc_get_order($orderId) : false;
         if (!$order instanceof \WC_Order) {
             $this->logger->warning('Callback order not found', ['order_id' => $orderId]);
             return new \WP_REST_Response(['received' => true, 'matched' => false], 200);
+        }
+
+        if (method_exists($order, 'get_payment_method')) {
+            $paymentMethod = (string) $order->get_payment_method();
+            if ($paymentMethod !== '' && $paymentMethod !== 'nemipay_codi') {
+                $this->logger->warning('Rejected callback for non-NemiPay order', ['order_id' => $orderId]);
+                return new \WP_REST_Response(['received' => true, 'matched' => false], 200);
+            }
         }
 
         $this->options->update_settings(['webhook_verified_at' => gmdate('c')]);
@@ -97,6 +111,19 @@ final class WebhookCallbackController
         if ($eventType === 'payment.confirmed') {
             $res = $this->paymentService->apply_verified_payment_confirmation($order, $payload, 'AWS_WEBHOOK');
             return new \WP_REST_Response(['received' => true, 'result' => $res], 200);
+        }
+
+        $payloadChargeId = (string) ($payload['chargeId'] ?? '');
+        $storedChargeId = (string) $order->get_meta(OrderPaymentService::META_CHARGE_ID, true);
+        $storedTenantId = (string) $order->get_meta(OrderPaymentService::META_TENANT_ID, true);
+        if (
+            $payloadChargeId === ''
+            || $storedChargeId === ''
+            || !hash_equals($storedChargeId, $payloadChargeId)
+            || ($storedTenantId !== '' && !hash_equals($storedTenantId, $expectedTenantId))
+        ) {
+            $this->logger->warning('Rejected callback event due to charge/tenant mismatch', ['order_id' => $orderId]);
+            return new \WP_REST_Response(['received' => true, 'matched' => false], 200);
         }
 
         if ($eventType === 'payment.overpayment') {

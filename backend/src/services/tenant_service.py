@@ -64,6 +64,10 @@ class TenantService:
     def _build_webhook_url(self, webhook_token: str) -> str:
         return f"{self._settings.api_public_base_url}/v1/webhooks/pey/{webhook_token}"
 
+    def _ensure_active_tenant(self, profile: dict) -> None:
+        if str(profile.get("status") or "ACTIVE").upper() != "ACTIVE":
+            raise DomainError(403, "TENANT_SUSPENDED", "La cuenta del comercio no está activa.")
+
     def _validate_site_url(self, site_url: str) -> str:
         try:
             return validate_callback_url(
@@ -75,6 +79,16 @@ class TenantService:
 
     def register_tenant(self, req: RegisterTenantRequest) -> RegisterTenantResponse:
         normalized_site = self._validate_site_url(req.siteUrl)
+
+        site_hash = sha256_hex(normalized_site)[:24]
+        if not self._repo.consume_rate_limit(
+            "__public__", f"reg_site_{site_hash}", limit=5, window_seconds=3600
+        ):
+            raise DomainError(
+                429,
+                "RATE_LIMITED",
+                "Demasiados intentos de registro para este sitio. Intenta más tarde.",
+            )
 
         tenant_id = new_ulid()
         webhook_token = generate_secret("wh_", 24)
@@ -135,6 +149,7 @@ class TenantService:
         profile = self._repo.get_tenant_profile(tenant_id)
         if not profile:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
+        self._ensure_active_tenant(profile)
 
         secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True)
         if not secrets:
@@ -199,6 +214,7 @@ class TenantService:
         profile = self._repo.get_tenant_profile(tenant_id)
         if not profile:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
+        self._ensure_active_tenant(profile)
 
         secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True)
         if not secrets:
@@ -274,6 +290,11 @@ class TenantService:
     def register_bank_account(
         self, tenant_id: str, req: RegisterBankAccountRequest
     ) -> BankAccountDto:
+        profile = self._repo.get_tenant_profile(tenant_id)
+        if not profile:
+            raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
+        self._ensure_active_tenant(profile)
+
         if not validate_clabe_checksum(req.clabe):
             raise DomainError(
                 400,
@@ -398,18 +419,25 @@ class TenantService:
         )
         return to_bank_account_dto(updated)
 
-    def get_tenant_status(self, tenant_id: str) -> TenantStatusDto:
+    def get_tenant_status(self, tenant_id: str, check_pey: bool = True) -> TenantStatusDto:
         profile = self._repo.get_tenant_profile(tenant_id)
         if not profile:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
+        self._ensure_active_tenant(profile)
 
         secrets = self._secrets.get_tenant_secrets(tenant_id)
         has_api_key = bool(secrets and secrets.pey_api_key)
         has_webhook_secret = bool(secrets and secrets.pey_webhook_secret)
 
-        pey_ok = False
-        pey_msg = "API Key de Pey no configurada."
-        if has_api_key and secrets and secrets.pey_api_key:
+        pey_ok = bool(profile.get("pey_connectivity_ok", False))
+        pey_msg = str(
+            profile.get("pey_connectivity_message")
+            or ("API Key de Pey no configurada." if not has_api_key else "Conectividad pendiente de verificación.")
+        )
+        if not has_api_key:
+            pey_ok = False
+            pey_msg = "API Key de Pey no configurada."
+        elif check_pey and secrets and secrets.pey_api_key:
             try:
                 self._pey.get_api_key_transactions(secrets.pey_api_key)
                 pey_ok = True
@@ -417,6 +445,17 @@ class TenantService:
             except PeyApiError as exc:
                 pey_ok = False
                 pey_msg = f"Error al validar API Key en Pey ({exc.status_code}): {exc.message}"
+            try:
+                self._repo.update_tenant_profile(
+                    tenant_id,
+                    {
+                        "pey_connectivity_ok": pey_ok,
+                        "pey_connectivity_message": pey_msg,
+                        "pey_connectivity_checked_at": utc_now_iso(),
+                    },
+                )
+            except Exception:
+                pass
 
         mode = BankAccountMode(
             str(profile.get("bank_account_mode") or BankAccountMode.API_KEY_DEFAULT.value)
@@ -424,7 +463,14 @@ class TenantService:
         bank_account_item = self._repo.get_current_bank_account(tenant_id)
         bank_dto: BankAccountDto | None = None
         if bank_account_item:
-            if has_api_key and pey_ok and secrets and secrets.pey_api_key:
+            if (
+                check_pey
+                and has_api_key
+                and pey_ok
+                and secrets
+                and secrets.pey_api_key
+                and bank_account_item.get("codi_status") != BankAccountCodiStatus.ACTIVE.value
+            ):
                 try:
                     remote = self._pey.get_bank_account(
                         secrets.pey_api_key, str(bank_account_item["pey_bank_account_id"])

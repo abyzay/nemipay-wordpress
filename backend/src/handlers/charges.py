@@ -11,9 +11,12 @@ from handlers.http_utils import (
     get_header,
     handle_exception,
     json_response,
+    parse_int_query_param,
     parse_json_body,
 )
 from models.api import CreateChargeRequest
+from security.crypto_utils import is_valid_resource_id
+from services.exceptions import DomainError
 
 
 def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
@@ -35,13 +38,14 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
             return json_response(201 if created else 200, charge_dto.model_dump())
 
         if method == "GET" and path.endswith("/v1/tenants/me/charges"):
+            limit = parse_int_query_param(query, "limit", default=25, min_value=1, max_value=100)
             result = container.charge_service.list_charges(
                 tenant_id=tenant_id,
                 status=query.get("status"),
                 date_from=query.get("from"),
                 date_to=query.get("to"),
                 query_text=query.get("q"),
-                limit=int(query.get("limit") or 25),
+                limit=limit,
                 cursor=query.get("cursor"),
             )
             return json_response(200, result)
@@ -52,6 +56,9 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
             parts = tail.split("/")
             if parts and parts[0]:
                 charge_id = parts[0]
+
+        if charge_id and not is_valid_resource_id(str(charge_id)):
+            raise DomainError(400, "INVALID_CHARGE_ID", "Identificador de cobro inválido.")
 
         if method == "GET" and charge_id and not path.endswith("/cancel"):
             sync = str(query.get("sync") or "0") == "1"

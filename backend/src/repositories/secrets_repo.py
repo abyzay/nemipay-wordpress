@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import time
+from collections import OrderedDict
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
 from models.common import utc_now_epoch
+from security.crypto_utils import is_valid_tenant_id
 
 
 class TenantSecrets(BaseModel):
@@ -56,20 +59,43 @@ class SecretsRepository:
         kms_key_id: str | None = None,
         endpoint_url: str | None = None,
         cache_ttl_seconds: int = 60,
+        max_cache_entries: int = 256,
         client: Any | None = None,
     ) -> None:
         self._env = env
         self._kms_key_id = kms_key_id
         self._cache_ttl = max(0, cache_ttl_seconds)
-        self._cache: dict[str, tuple[float, TenantSecrets]] = {}
+        self._max_cache_entries = max(1, max_cache_entries)
+        self._cache: OrderedDict[str, tuple[float, TenantSecrets]] = OrderedDict()
         self._client = client or boto3.client(
             "secretsmanager",
             region_name=region_name,
             endpoint_url=endpoint_url,
+            config=Config(
+                connect_timeout=3,
+                read_timeout=10,
+                max_pool_connections=20,
+                retries={"max_attempts": 3, "mode": "standard"},
+            ),
         )
 
     def secret_name(self, tenant_id: str) -> str:
+        if not is_valid_tenant_id(tenant_id):
+            raise ValueError("Invalid tenant_id format")
         return f"nemipay/{self._env}/tenants/{tenant_id}"
+
+    def _cache_set(self, tenant_id: str, secrets_data: TenantSecrets) -> None:
+        if self._cache_ttl <= 0:
+            return
+        now_mono = time.monotonic()
+        expired_keys = [k for k, (exp, _) in self._cache.items() if now_mono >= exp]
+        for k in expired_keys:
+            self._cache.pop(k, None)
+        if tenant_id in self._cache:
+            self._cache.move_to_end(tenant_id)
+        self._cache[tenant_id] = (now_mono + self._cache_ttl, secrets_data)
+        while len(self._cache) > self._max_cache_entries:
+            self._cache.popitem(last=False)
 
     def invalidate(self, tenant_id: str) -> None:
         self._cache.pop(tenant_id, None)
@@ -97,15 +123,17 @@ class SecretsRepository:
             else:
                 raise
 
-        if self._cache_ttl > 0:
-            self._cache[tenant_id] = (time.monotonic() + self._cache_ttl, secrets_data)
+        self._cache_set(tenant_id, secrets_data)
         return arn
 
     def get_tenant_secrets(self, tenant_id: str, force_refresh: bool = False) -> TenantSecrets | None:
         if not force_refresh and self._cache_ttl > 0:
             cached = self._cache.get(tenant_id)
-            if cached and time.monotonic() < cached[0]:
-                return cached[1]
+            if cached:
+                if time.monotonic() < cached[0]:
+                    self._cache.move_to_end(tenant_id)
+                    return cached[1]
+                self._cache.pop(tenant_id, None)
 
         name = self.secret_name(tenant_id)
         try:
@@ -122,8 +150,7 @@ class SecretsRepository:
             return None
 
         parsed = TenantSecrets.model_validate(json.loads(raw_str))
-        if self._cache_ttl > 0:
-            self._cache[tenant_id] = (time.monotonic() + self._cache_ttl, parsed)
+        self._cache_set(tenant_id, parsed)
         return parsed
 
     def update_tenant_secrets(self, tenant_id: str, updated: TenantSecrets) -> TenantSecrets:
@@ -132,6 +159,5 @@ class SecretsRepository:
             SecretId=name,
             SecretString=updated.model_dump_json(),
         )
-        if self._cache_ttl > 0:
-            self._cache[tenant_id] = (time.monotonic() + self._cache_ttl, updated)
+        self._cache_set(tenant_id, updated)
         return updated

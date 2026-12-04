@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._-]+")
 
 _SENSITIVE_KEY_TOKENS = (
     "secret",
@@ -15,6 +18,10 @@ _SENSITIVE_KEY_TOKENS = (
     "signature",
     "private_key",
     "pey_key",
+    "order_key",
+    "orderkey",
+    "cookie",
+    "x-nemipay-signature",
 )
 
 
@@ -53,7 +60,9 @@ def sanitize_for_log(value: Any) -> Any:
     if isinstance(value, list):
         return [sanitize_for_log(elem) for elem in value]
 
-    if isinstance(value, str) and value.startswith("whsec_"):
-        return "[REDACTED_WHSEC]"
+    if isinstance(value, str):
+        if value.startswith(("whsec_", "npcs_", "npcb_")):
+            return "[REDACTED]"
+        return _BEARER_RE.sub(r"\1[REDACTED]", value)
 
     return value

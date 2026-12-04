@@ -21,21 +21,15 @@ final class Plugin
 
     private bool $booted = false;
     private bool $blocksRegistered = false;
-    private Logger $logger;
-    private SecretVault $vault;
-    private OptionsRepository $options;
-    private HmacSigner $signer;
-    private AwsApiClient $awsClient;
-    private OrderPaymentService $paymentService;
+    private ?Logger $logger = null;
+    private ?SecretVault $vault = null;
+    private ?OptionsRepository $options = null;
+    private ?HmacSigner $signer = null;
+    private ?AwsApiClient $awsClient = null;
+    private ?OrderPaymentService $paymentService = null;
 
     private function __construct()
     {
-        $this->logger = new Logger();
-        $this->vault = new SecretVault();
-        $this->options = new OptionsRepository($this->vault);
-        $this->signer = new HmacSigner();
-        $this->awsClient = new AwsApiClient($this->options, $this->signer, $this->logger);
-        $this->paymentService = new OrderPaymentService($this->awsClient, $this->options, $this->logger);
     }
 
     public static function instance(): self
@@ -64,7 +58,7 @@ final class Plugin
         add_filter('plugin_action_links_' . NEMIPAY_WC_BASENAME, [$this, 'add_plugin_action_links']);
 
         if (is_admin() && class_exists(\NemiPay\WooCommerce\Admin\AdminMenu::class)) {
-            $adminMenu = new \NemiPay\WooCommerce\Admin\AdminMenu($this->options, $this->awsClient);
+            $adminMenu = new \NemiPay\WooCommerce\Admin\AdminMenu($this->options(), $this->aws_client());
             $adminMenu->register();
         }
     }
@@ -112,16 +106,16 @@ final class Plugin
 
     public function register_rest_routes(): void
     {
-        (new WebhookCallbackController($this->options, $this->signer, $this->paymentService, $this->logger))
+        (new WebhookCallbackController($this->options(), $this->signer(), $this->payment_service(), $this->logger()))
             ->register_routes();
-        (new OrderStatusController($this->paymentService, $this->logger))
+        (new OrderStatusController($this->payment_service(), $this->logger()))
             ->register_routes();
 
         if (class_exists(\NemiPay\WooCommerce\Rest\AdminRestController::class)) {
             (new \NemiPay\WooCommerce\Rest\AdminRestController(
-                $this->options,
-                $this->awsClient,
-                $this->logger
+                $this->options(),
+                $this->aws_client(),
+                $this->logger()
             ))->register_routes();
         }
     }
@@ -144,21 +138,44 @@ final class Plugin
 
     public function logger(): Logger
     {
+        if ($this->logger === null) {
+            $this->logger = new Logger();
+        }
         return $this->logger;
     }
 
     public function options(): OptionsRepository
     {
+        if ($this->options === null) {
+            if ($this->vault === null) {
+                $this->vault = new SecretVault();
+            }
+            $this->options = new OptionsRepository($this->vault);
+        }
         return $this->options;
+    }
+
+    public function signer(): HmacSigner
+    {
+        if ($this->signer === null) {
+            $this->signer = new HmacSigner();
+        }
+        return $this->signer;
     }
 
     public function aws_client(): AwsApiClient
     {
+        if ($this->awsClient === null) {
+            $this->awsClient = new AwsApiClient($this->options(), $this->signer(), $this->logger());
+        }
         return $this->awsClient;
     }
 
     public function payment_service(): OrderPaymentService
     {
+        if ($this->paymentService === null) {
+            $this->paymentService = new OrderPaymentService($this->aws_client(), $this->options(), $this->logger());
+        }
         return $this->paymentService;
     }
 }

@@ -16,19 +16,29 @@ class SsrfBlockedError(Exception):
 DnsResolver = Callable[[str, int], list[Any]]
 
 
-def _is_forbidden_ip(ip_str: str) -> bool:
-    ip_obj = ipaddress.ip_address(ip_str)
-    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        ip_obj = ip_obj.ipv4_mapped
+def _is_forbidden_ip_obj(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            return _is_forbidden_ip_obj(ip_obj.ipv4_mapped)
+        if ip_obj.sixtofour is not None:
+            return _is_forbidden_ip_obj(ip_obj.sixtofour)
+        if ip_obj.teredo is not None:
+            server_ip, client_ip = ip_obj.teredo
+            return _is_forbidden_ip_obj(server_ip) or _is_forbidden_ip_obj(client_ip)
 
     return (
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
         or ip_obj.is_reserved
         or ip_obj.is_unspecified
     )
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    return _is_forbidden_ip_obj(ipaddress.ip_address(ip_str))
 
 
 def validate_callback_url(
@@ -47,6 +57,12 @@ def validate_callback_url(
     if parsed.username or parsed.password:
         raise SsrfBlockedError("Site URL cannot contain embedded credentials.")
 
+    if parsed.query or parsed.fragment:
+        raise SsrfBlockedError("Site URL cannot contain query parameters or fragments.")
+
+    if ".." in parsed.path.split("/"):
+        raise SsrfBlockedError("Site URL path cannot contain traversal segments.")
+
     hostname = (parsed.hostname or "").strip().lower().rstrip(".")
     if not hostname:
         raise SsrfBlockedError("Site URL hostname is missing.")
@@ -55,7 +71,13 @@ def validate_callback_url(
         raise SsrfBlockedError("Only standard HTTPS port 443 is permitted.")
 
     if not allow_insecure_local:
-        if hostname == "localhost" or hostname.endswith(".local") or hostname.endswith(".internal"):
+        if (
+            hostname == "localhost"
+            or hostname.endswith(".localhost")
+            or hostname.endswith(".local")
+            or hostname.endswith(".internal")
+            or hostname.endswith(".arpa")
+        ):
             raise SsrfBlockedError("Localhost and internal hostnames are not allowed.")
 
         # Direct IP literal check before DNS resolution
@@ -71,13 +93,13 @@ def validate_callback_url(
                 raise SsrfBlockedError(f"Unable to resolve hostname {hostname!r}.") from exc
 
             if not addr_infos:
-                raise SsrfBlockedError(f"Hostname {hostname!r} resolved to no addresses.")
+                raise SsrfBlockedError(f"Hostname {hostname!r} resolved to no addresses.") from None
 
             for info in addr_infos:
                 sockaddr = info[4]
                 resolved_ip = str(sockaddr[0]).split("%", 1)[0]
                 if _is_forbidden_ip(resolved_ip):
-                    raise SsrfBlockedError("Resolved destination IP is private or reserved.")
+                    raise SsrfBlockedError("Resolved destination IP is private or reserved.") from None
 
     normalized_path = parsed.path.rstrip("/")
     port_suffix = f":{parsed.port}" if parsed.port is not None else ""

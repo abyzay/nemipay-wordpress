@@ -21,12 +21,16 @@ def dispatch_sqs_batch(event: dict[str, Any], container: AppContainer) -> dict[s
 
     for record in records:
         message_id = str(record.get("messageId") or "")
+        msg: WpCallbackMessage | None = None
         try:
             msg = WpCallbackMessage.model_validate(json.loads(str(record["body"])))
             profile = container.repo.get_tenant_profile(msg.tenantId)
             secrets = container.secrets_repo.get_tenant_secrets(msg.tenantId)
             if not profile or not secrets:
                 logger.error("Missing tenant profile or secrets for callback", extra={"tenant_id": msg.tenantId})
+                continue
+            if str(profile.get("status") or "ACTIVE").upper() != "ACTIVE":
+                logger.warning("Skipping callback for inactive tenant", extra={"tenant_id": msg.tenantId})
                 continue
 
             site_url = str(profile["site_url"])
@@ -46,19 +50,19 @@ def dispatch_sqs_batch(event: dict[str, Any], container: AppContainer) -> dict[s
                 "WordPress callback delivery failed",
                 extra={"message_id": message_id, "status": exc.status_code, "retryable": exc.is_retryable},
             )
-            try:
-                msg = WpCallbackMessage.model_validate(json.loads(str(record["body"])))
-                container.repo.update_charge_callback_status(
-                    msg.tenantId,
-                    msg.chargeId,
-                    CallbackDeliveryStatus.FAILED,
-                    error=exc.message,
-                )
-            except Exception:
-                pass
+            if msg is not None:
+                try:
+                    container.repo.update_charge_callback_status(
+                        msg.tenantId,
+                        msg.chargeId,
+                        CallbackDeliveryStatus.FAILED,
+                        error=exc.message,
+                    )
+                except Exception:
+                    pass
             if exc.is_retryable and message_id:
                 failures.append({"itemIdentifier": message_id})
-        except Exception as exc:
+        except Exception:
             logger.exception("Unexpected error dispatching WordPress callback", extra={"message_id": message_id})
             if message_id:
                 failures.append({"itemIdentifier": message_id})

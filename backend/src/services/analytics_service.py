@@ -72,7 +72,7 @@ class AnalyticsService:
             )
 
         recent_rows, _ = self._repo.list_charges(tenant_id=tenant_id, limit=10)
-        recent_charges = [to_charge_dto(item) for item in recent_rows]
+        recent_charges = [to_charge_dto(item, include_qr=False) for item in recent_rows]
 
         return AnalyticsSummaryDto(
             todayCents=today_cents,

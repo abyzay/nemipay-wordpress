@@ -36,4 +36,19 @@ final class AdminRestControllerTest extends TestCase
         $allowed = $controller->check_admin_permission($request);
         $this->assertTrue($allowed);
     }
+
+    public function test_validate_api_base_url_enforces_https_and_blocks_metadata(): void
+    {
+        $this->assertSame(
+            'https://api.nemipay.example.com',
+            OptionsRepository::validate_api_base_url('https://api.nemipay.example.com/')
+        );
+        $this->assertSame(
+            'http://localhost:8001',
+            OptionsRepository::validate_api_base_url('http://localhost:8001/')
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        OptionsRepository::validate_api_base_url('http://169.254.169.254/latest/meta-data');
+    }
 }

@@ -32,7 +32,11 @@ class WpCallbackClient:
     ) -> None:
         self._allow_insecure_local = allow_insecure_local
         self._timeout = timeout_seconds
-        self._client = http_client
+        self._client = http_client or httpx.Client(
+            timeout=timeout_seconds,
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=30.0),
+        )
 
     def send_callback(
         self,
@@ -67,37 +71,32 @@ class WpCallbackClient:
         }
 
         try:
-            if self._client is not None:
-                resp = self._client.post(
-                    target_url,
-                    content=raw_body.encode("utf-8"),
-                    headers=headers,
-                    timeout=self._timeout,
-                    follow_redirects=False,
-                )
-            else:
-                with httpx.Client(timeout=self._timeout, follow_redirects=False) as client:
-                    resp = client.post(
-                        target_url,
-                        content=raw_body.encode("utf-8"),
-                        headers=headers,
-                    )
+            with self._client.stream(
+                "POST",
+                target_url,
+                content=raw_body.encode("utf-8"),
+                headers=headers,
+                timeout=self._timeout,
+                follow_redirects=False,
+            ) as resp:
+                status_code = resp.status_code
+                is_success = resp.is_success
         except httpx.TimeoutException as exc:
             raise WpCallbackError(504, "WordPress callback timed out.", is_retryable=True) from exc
         except httpx.HTTPError as exc:
             raise WpCallbackError(502, f"WordPress callback network error: {exc}", is_retryable=True) from exc
 
-        if 300 <= resp.status_code < 400:
+        if 300 <= status_code < 400:
             raise WpCallbackError(
-                resp.status_code,
+                status_code,
                 "WordPress callback attempted redirect (blocked).",
                 is_retryable=False,
             )
 
-        if not resp.is_success:
-            retryable = resp.status_code >= 500 or resp.status_code in (408, 429)
+        if not is_success:
+            retryable = status_code >= 500 or status_code in (408, 429)
             raise WpCallbackError(
-                resp.status_code,
-                f"WordPress callback rejected with HTTP {resp.status_code}.",
+                status_code,
+                f"WordPress callback rejected with HTTP {status_code}.",
                 is_retryable=retryable,
             )

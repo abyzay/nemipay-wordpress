@@ -96,7 +96,7 @@ class BankAccountDto(BaseModel):
 
 
 class CreateChargeRequest(BaseModel):
-    wcOrderId: str = Field(min_length=1, max_length=64)
+    wcOrderId: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     wcOrderNumber: str = Field(min_length=1, max_length=64)
     wcOrderKey: str = Field(min_length=1, max_length=128)
     amountCents: int = Field(gt=0)

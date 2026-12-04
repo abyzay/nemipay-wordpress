@@ -14,10 +14,76 @@ final class OptionsRepository
     public const OPTION_SECRETS = 'nemipay_secrets_enc';
 
     private SecretVault $vault;
+    /** @var array<string, mixed>|null */
+    private ?array $settingsCache = null;
+    /** @var array<string, mixed>|null */
+    private ?array $secretsCache = null;
 
     public function __construct(SecretVault $vault)
     {
         $this->vault = $vault;
+    }
+
+    public function clear_cache(): void
+    {
+        $this->settingsCache = null;
+        $this->secretsCache = null;
+    }
+
+    public static function is_local_dev_url(string $url): bool
+    {
+        $parts = parse_url(trim($url));
+        if (!is_array($parts)) {
+            return false;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        return $scheme === 'http' && in_array($host, ['localhost', '127.0.0.1', 'host.docker.internal'], true);
+    }
+
+    public static function validate_api_base_url(string $url): string
+    {
+        $trimmed = rtrim(trim($url), '/');
+        if ($trimmed === '') {
+            throw new \InvalidArgumentException('La URL del backend AWS es obligatoria.');
+        }
+
+        $parts = parse_url($trimmed);
+        if (!is_array($parts)) {
+            throw new \InvalidArgumentException('La URL del backend AWS no es válida.');
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower(rtrim((string) ($parts['host'] ?? ''), '.'));
+        if ($host === '') {
+            throw new \InvalidArgumentException('La URL del backend AWS debe incluir un dominio válido.');
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new \InvalidArgumentException('La URL del backend AWS no puede contener credenciales embebidas.');
+        }
+
+        if (isset($parts['query']) || isset($parts['fragment'])) {
+            throw new \InvalidArgumentException('La URL del backend AWS no puede incluir parámetros ni fragmentos.');
+        }
+
+        if ($host === '169.254.169.254' || $host === 'metadata.google.internal' || str_ends_with($host, '.internal')) {
+            if ($host !== 'host.docker.internal') {
+                throw new \InvalidArgumentException('Host interno no permitido para la URL del backend.');
+            }
+        }
+
+        if ($scheme === 'https') {
+            return $trimmed;
+        }
+
+        $isLocalHost = in_array($host, ['localhost', '127.0.0.1', 'host.docker.internal'], true);
+        $debugAllowed = !defined('WP_DEBUG') || WP_DEBUG || defined('WP_ENVIRONMENT_TYPE');
+        if ($scheme === 'http' && $isLocalHost && $debugAllowed) {
+            return $trimmed;
+        }
+
+        throw new \InvalidArgumentException('La URL del backend AWS debe usar HTTPS.');
     }
 
     /**
@@ -25,6 +91,10 @@ final class OptionsRepository
      */
     public function get_settings(): array
     {
+        if ($this->settingsCache !== null) {
+            return $this->settingsCache;
+        }
+
         $defaults = [
             'api_base_url' => defined('NEMIPAY_WC_DEFAULT_API_URL')
                 ? NEMIPAY_WC_DEFAULT_API_URL
@@ -41,9 +111,11 @@ final class OptionsRepository
 
         $saved = get_option(self::OPTION_SETTINGS, []);
         if (!is_array($saved)) {
-            return $defaults;
+            $this->settingsCache = $defaults;
+            return $this->settingsCache;
         }
-        return array_merge($defaults, $saved);
+        $this->settingsCache = array_merge($defaults, $saved);
+        return $this->settingsCache;
     }
 
     /**
@@ -52,6 +124,7 @@ final class OptionsRepository
      */
     public function update_settings(array $updates): array
     {
+        $this->settingsCache = null;
         $merged = array_merge($this->get_settings(), $updates);
         if (isset($merged['api_base_url'])) {
             $merged['api_base_url'] = rtrim(esc_url_raw((string) $merged['api_base_url']), '/');
@@ -60,6 +133,7 @@ final class OptionsRepository
             $merged['checkout_ttl_seconds'] = max(360, min(86400, (int) $merged['checkout_ttl_seconds']));
         }
         update_option(self::OPTION_SETTINGS, $merged, false);
+        $this->settingsCache = $merged;
         return $merged;
     }
 
@@ -86,16 +160,23 @@ final class OptionsRepository
      */
     private function get_secrets_map(): array
     {
+        if ($this->secretsCache !== null) {
+            return $this->secretsCache;
+        }
+
         $raw = get_option(self::OPTION_SECRETS, '');
         if (!is_string($raw) || $raw === '') {
-            return [];
+            $this->secretsCache = [];
+            return $this->secretsCache;
         }
         $decrypted = $this->vault->decrypt($raw);
         if ($decrypted === null) {
-            return [];
+            $this->secretsCache = [];
+            return $this->secretsCache;
         }
         $decoded = json_decode($decrypted, true);
-        return is_array($decoded) ? $decoded : [];
+        $this->secretsCache = is_array($decoded) ? $decoded : [];
+        return $this->secretsCache;
     }
 
     /**
@@ -103,6 +184,7 @@ final class OptionsRepository
      */
     public function save_secrets(array $updates): void
     {
+        $this->secretsCache = null;
         $current = $this->get_secrets_map();
         $merged = array_merge($current, $updates);
         $json = function_exists('wp_json_encode') ? wp_json_encode($merged) : json_encode($merged);
@@ -110,6 +192,7 @@ final class OptionsRepository
             throw new \RuntimeException('Failed to serialize encrypted secrets.');
         }
         update_option(self::OPTION_SECRETS, $this->vault->encrypt($json), false);
+        $this->secretsCache = $merged;
     }
 
     public function get_client_secret(): string

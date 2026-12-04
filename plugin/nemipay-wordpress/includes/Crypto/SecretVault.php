@@ -10,6 +10,8 @@ final class SecretVault
 {
     private const SODIUM_PREFIX = 'v1s:';
     private const OPENSSL_PREFIX = 'v1g:';
+    private const SODIUM_V2_PREFIX = 'v2s:';
+    private const OPENSSL_V2_PREFIX = 'v2g:';
 
     private ?string $keyOverride;
 
@@ -24,12 +26,14 @@ final class SecretVault
             return '';
         }
 
-        $key = $this->deriveKey();
+        $useBlogScope = $this->shouldUseBlogScopedKey();
+        $key = $useBlogScope ? $this->deriveKey(true) : $this->deriveKey(false);
 
         if (function_exists('sodium_crypto_secretbox')) {
             $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
             $cipher = sodium_crypto_secretbox($plaintext, $nonce, $key);
-            return self::SODIUM_PREFIX . base64_encode($nonce . $cipher);
+            $prefix = $useBlogScope ? self::SODIUM_V2_PREFIX : self::SODIUM_PREFIX;
+            return $prefix . base64_encode($nonce . $cipher);
         }
 
         if (!function_exists('openssl_encrypt')) {
@@ -42,7 +46,8 @@ final class SecretVault
         if ($cipher === false || strlen($tag) !== 16) {
             throw new \RuntimeException('Failed to encrypt secret with AES-256-GCM.');
         }
-        return self::OPENSSL_PREFIX . base64_encode($iv . $tag . $cipher);
+        $prefix = $useBlogScope ? self::OPENSSL_V2_PREFIX : self::OPENSSL_PREFIX;
+        return $prefix . base64_encode($iv . $tag . $cipher);
     }
 
     public function decrypt(?string $ciphertext): ?string
@@ -51,33 +56,39 @@ final class SecretVault
             return null;
         }
 
-        $key = $this->deriveKey();
-
-        if (str_starts_with($ciphertext, self::SODIUM_PREFIX)) {
+        $isSodiumV2 = str_starts_with($ciphertext, self::SODIUM_V2_PREFIX);
+        $isSodiumV1 = str_starts_with($ciphertext, self::SODIUM_PREFIX);
+        if ($isSodiumV2 || $isSodiumV1) {
             if (!function_exists('sodium_crypto_secretbox_open')) {
                 return null;
             }
-            $raw = base64_decode(substr($ciphertext, strlen(self::SODIUM_PREFIX)), true);
+            $prefixLen = strlen($isSodiumV2 ? self::SODIUM_V2_PREFIX : self::SODIUM_PREFIX);
+            $raw = base64_decode(substr($ciphertext, $prefixLen), true);
             if ($raw === false || strlen($raw) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) {
                 return null;
             }
             $nonce = substr($raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
             $box = substr($raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+            $key = $this->deriveKey($isSodiumV2);
             $plain = sodium_crypto_secretbox_open($box, $nonce, $key);
             return $plain === false ? null : $plain;
         }
 
-        if (str_starts_with($ciphertext, self::OPENSSL_PREFIX)) {
+        $isOpensslV2 = str_starts_with($ciphertext, self::OPENSSL_V2_PREFIX);
+        $isOpensslV1 = str_starts_with($ciphertext, self::OPENSSL_PREFIX);
+        if ($isOpensslV2 || $isOpensslV1) {
             if (!function_exists('openssl_decrypt')) {
                 return null;
             }
-            $raw = base64_decode(substr($ciphertext, strlen(self::OPENSSL_PREFIX)), true);
+            $prefixLen = strlen($isOpensslV2 ? self::OPENSSL_V2_PREFIX : self::OPENSSL_PREFIX);
+            $raw = base64_decode(substr($ciphertext, $prefixLen), true);
             if ($raw === false || strlen($raw) <= 28) {
                 return null;
             }
             $iv = substr($raw, 0, 12);
             $tag = substr($raw, 12, 16);
             $cipher = substr($raw, 28);
+            $key = $this->deriveKey($isOpensslV2);
             $plain = openssl_decrypt($cipher, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '');
             return $plain === false ? null : $plain;
         }
@@ -85,7 +96,15 @@ final class SecretVault
         return null;
     }
 
-    private function deriveKey(): string
+    private function shouldUseBlogScopedKey(): bool
+    {
+        return $this->keyOverride === null
+            && function_exists('is_multisite')
+            && is_multisite()
+            && function_exists('get_current_blog_id');
+    }
+
+    private function deriveKey(bool $blogScoped = false): string
     {
         if ($this->keyOverride !== null && $this->keyOverride !== '') {
             return hash('sha256', $this->keyOverride, true);
@@ -93,6 +112,12 @@ final class SecretVault
 
         $saltAuth = function_exists('wp_salt') ? wp_salt('auth') : (defined('AUTH_KEY') ? (string) AUTH_KEY : 'nemipay-fallback-auth');
         $saltSecure = function_exists('wp_salt') ? wp_salt('secure_auth') : (defined('SECURE_AUTH_KEY') ? (string) SECURE_AUTH_KEY : 'nemipay-fallback-secure');
+
+        if ($blogScoped && function_exists('get_current_blog_id')) {
+            $blogId = (int) get_current_blog_id();
+            return hash('sha256', $saltAuth . '|' . $saltSecure . '|blog:' . $blogId . '|nemipay-vault-v2', true);
+        }
+
         return hash('sha256', $saltAuth . '|' . $saltSecure . '|nemipay-vault-v1', true);
     }
 }

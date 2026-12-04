@@ -22,6 +22,8 @@ final class OrderPaymentService
     public const META_PEY_TX_ID = '_nemipay_pey_transaction_id';
     public const META_TRACKING_KEY = '_nemipay_tracking_key';
     public const META_PAID_AT = '_nemipay_paid_at';
+    public const META_TENANT_ID = '_nemipay_tenant_id';
+    public const META_OVERPAY_TXS = '_nemipay_overpay_txs';
 
     private AwsApiClient $awsClient;
     private OptionsRepository $options;
@@ -78,6 +80,8 @@ final class OrderPaymentService
         $existingExpiresAt = (string) $order->get_meta(self::META_EXPIRES_AT, true);
         $existingAmountCents = (int) $order->get_meta(self::META_AMOUNT_CENTS, true);
         $existingQrImage = (string) $order->get_meta(self::META_QR_IMAGE, true);
+        $existingTenantId = (string) $order->get_meta(self::META_TENANT_ID, true);
+        $currentTenantId = $this->options->get_tenant_id();
 
         if (
             !$forceNew &&
@@ -85,7 +89,8 @@ final class OrderPaymentService
             $existingStatus === 'AWAITING_PAYMENT' &&
             $existingAmountCents === $amountCents &&
             $existingQrImage !== '' &&
-            $existingExpiresAt !== ''
+            $existingExpiresAt !== '' &&
+            ($existingTenantId === '' || $currentTenantId === '' || hash_equals($existingTenantId, $currentTenantId))
         ) {
             $expTs = strtotime($existingExpiresAt);
             if ($expTs !== false && $expTs > (time() + 60)) {
@@ -130,6 +135,9 @@ final class OrderPaymentService
         $order->update_meta_data(self::META_EXPIRES_AT, (string) ($charge['expiresAt'] ?? ''));
         $order->update_meta_data(self::META_STATUS, (string) ($charge['status'] ?? 'AWAITING_PAYMENT'));
         $order->update_meta_data(self::META_AMOUNT_CENTS, $amountCents);
+        if ($currentTenantId !== '') {
+            $order->update_meta_data(self::META_TENANT_ID, $currentTenantId);
+        }
         $order->save();
 
         $this->logger->info('Charge created for WooCommerce order', [
@@ -157,13 +165,37 @@ final class OrderPaymentService
         $chargeId = (string) ($payload['chargeId'] ?? '');
 
         $storedChargeId = (string) $order->get_meta(self::META_CHARGE_ID, true);
-        if ($storedChargeId !== '' && $chargeId !== '' && $storedChargeId !== $chargeId) {
-            $this->logger->warning('Charge ID mismatch on order confirmation', [
+        if ($chargeId === '' || $storedChargeId === '' || !hash_equals($storedChargeId, $chargeId)) {
+            $this->logger->warning('Charge ID mismatch or missing on order confirmation', [
                 'order_id' => $order->get_id(),
                 'expected_charge_id' => $storedChargeId,
                 'received_charge_id' => $chargeId,
             ]);
             return ['applied' => false, 'reason' => 'CHARGE_ID_MISMATCH'];
+        }
+
+        $currentTenantId = $this->options->get_tenant_id();
+        $storedTenantId = (string) $order->get_meta(self::META_TENANT_ID, true);
+        $payloadTenantId = (string) ($payload['tenantId'] ?? '');
+        if (
+            ($storedTenantId !== '' && $currentTenantId !== '' && !hash_equals($storedTenantId, $currentTenantId))
+            || ($payloadTenantId !== '' && $currentTenantId !== '' && !hash_equals($currentTenantId, $payloadTenantId))
+        ) {
+            $this->logger->warning('Tenant ID mismatch on order confirmation', [
+                'order_id' => $order->get_id(),
+            ]);
+            return ['applied' => false, 'reason' => 'TENANT_MISMATCH'];
+        }
+
+        if (method_exists($order, 'get_payment_method')) {
+            $paymentMethod = (string) $order->get_payment_method();
+            if ($paymentMethod !== '' && $paymentMethod !== 'nemipay_codi') {
+                $this->logger->warning('Payment method mismatch on order confirmation', [
+                    'order_id' => $order->get_id(),
+                    'payment_method' => $paymentMethod,
+                ]);
+                return ['applied' => false, 'reason' => 'PAYMENT_METHOD_MISMATCH'];
+            }
         }
 
         if ($currency !== 'MXN' || $receivedCurrency !== 'MXN' || $receivedCents !== $expectedCents) {
@@ -191,38 +223,53 @@ final class OrderPaymentService
             return ['applied' => false, 'reason' => 'ALREADY_PAID'];
         }
 
-        $order->update_meta_data(self::META_STATUS, 'CONFIRMED');
-        if ($txId !== '') {
-            $order->update_meta_data(self::META_PEY_TX_ID, $txId);
-        }
-        if ($trackingKey !== '') {
-            $order->update_meta_data(self::META_TRACKING_KEY, $trackingKey);
-        }
-        if (!empty($payload['paidAt'])) {
-            $order->update_meta_data(self::META_PAID_AT, (string) $payload['paidAt']);
-        }
-        if ($codiQrId !== '') {
-            $order->update_meta_data(self::META_CODI_QR_ID, $codiQrId);
+        if (!$this->acquire_order_lock($order->get_id())) {
+            return ['applied' => false, 'reason' => 'LOCK_CONTENTION'];
         }
 
-        $note = sprintf(
-            /* translators: 1: source, 2: Pey transaction ID, 3: tracking key */
-            __('Pago CoDi confirmado vía %1$s. Transacción Pey: %2$s | Clave de rastreo: %3$s', 'nemipay-wordpress'),
-            $source,
-            $txId !== '' ? $txId : 'N/A',
-            $trackingKey !== '' ? $trackingKey : 'N/A'
-        );
-        $order->add_order_note($note);
-        $order->payment_complete($txId);
-        $order->save();
+        try {
+            if (function_exists('wc_get_order')) {
+                $fresh = wc_get_order($order->get_id());
+                if ($fresh instanceof \WC_Order && $fresh->is_paid()) {
+                    return ['applied' => false, 'reason' => 'ALREADY_PAID'];
+                }
+            }
 
-        $this->logger->info('WooCommerce order marked paid via verified NemiPay confirmation', [
-            'order_id' => $order->get_id(),
-            'source' => $source,
-            'transaction_id' => $txId,
-        ]);
+            $order->update_meta_data(self::META_STATUS, 'CONFIRMED');
+            if ($txId !== '') {
+                $order->update_meta_data(self::META_PEY_TX_ID, $txId);
+            }
+            if ($trackingKey !== '') {
+                $order->update_meta_data(self::META_TRACKING_KEY, $trackingKey);
+            }
+            if (!empty($payload['paidAt'])) {
+                $order->update_meta_data(self::META_PAID_AT, (string) $payload['paidAt']);
+            }
+            if ($codiQrId !== '') {
+                $order->update_meta_data(self::META_CODI_QR_ID, $codiQrId);
+            }
 
-        return ['applied' => true, 'status' => 'CONFIRMED'];
+            $note = sprintf(
+                /* translators: 1: source, 2: Pey transaction ID, 3: tracking key */
+                __('Pago CoDi confirmado vía %1$s. Transacción Pey: %2$s | Clave de rastreo: %3$s', 'nemipay-wordpress'),
+                $source,
+                $txId !== '' ? $txId : 'N/A',
+                $trackingKey !== '' ? $trackingKey : 'N/A'
+            );
+            $order->add_order_note($note);
+            $order->payment_complete($txId);
+            $order->save();
+
+            $this->logger->info('WooCommerce order marked paid via verified NemiPay confirmation', [
+                'order_id' => $order->get_id(),
+                'source' => $source,
+                'transaction_id' => $txId,
+            ]);
+
+            return ['applied' => true, 'status' => 'CONFIRMED'];
+        } finally {
+            $this->release_order_lock($order->get_id());
+        }
     }
 
     /**
@@ -230,7 +277,24 @@ final class OrderPaymentService
      */
     public function record_overpayment_alert(\WC_Order $order, array $payload): void
     {
+        $chargeId = (string) ($payload['chargeId'] ?? '');
+        $storedChargeId = (string) $order->get_meta(self::META_CHARGE_ID, true);
+        if ($chargeId !== '' && $storedChargeId !== '' && !hash_equals($storedChargeId, $chargeId)) {
+            $this->logger->warning('Ignored overpayment alert due to charge ID mismatch', [
+                'order_id' => $order->get_id(),
+                'expected_charge_id' => $storedChargeId,
+                'received_charge_id' => $chargeId,
+            ]);
+            return;
+        }
+
         $txId = (string) ($payload['peyTransactionId'] ?? '');
+        $seenRaw = $order->get_meta(self::META_OVERPAY_TXS, true);
+        $seen = is_array($seenRaw) ? $seenRaw : [];
+        if ($txId !== '' && in_array($txId, $seen, true)) {
+            return;
+        }
+
         $cents = isset($payload['amountCents']) ? (int) $payload['amountCents'] : 0;
         $order->add_order_note(
             sprintf(
@@ -240,13 +304,17 @@ final class OrderPaymentService
                 $cents / 100
             )
         );
+        if ($txId !== '') {
+            $seen[] = $txId;
+            $order->update_meta_data(self::META_OVERPAY_TXS, array_slice($seen, -20));
+        }
         $order->save();
     }
 
     /**
      * @return array<string, mixed>
      */
-    public function sync_order_status(\WC_Order $order): array
+    public function sync_order_status(\WC_Order $order, bool $forceSync = false): array
     {
         if ($order->is_paid()) {
             return [
@@ -265,7 +333,22 @@ final class OrderPaymentService
             ];
         }
 
+        $localStatus = (string) ($order->get_meta(self::META_STATUS, true) ?: 'AWAITING_PAYMENT');
+        $localExpiresAt = (string) $order->get_meta(self::META_EXPIRES_AT, true);
+        $cooldownKey = 'nemipay_sync_cd_' . $order->get_id();
+
+        if (!$forceSync && function_exists('get_transient') && get_transient($cooldownKey) !== false) {
+            return [
+                'paid' => false,
+                'status' => $localStatus,
+                'expiresAt' => $localExpiresAt,
+            ];
+        }
+
         $remote = $this->awsClient->get_charge($chargeId, true);
+        if (function_exists('set_transient')) {
+            set_transient($cooldownKey, '1', 10);
+        }
         $remoteStatus = (string) ($remote['status'] ?? 'AWAITING_PAYMENT');
 
         if ($remoteStatus === 'CONFIRMED') {
@@ -277,7 +360,7 @@ final class OrderPaymentService
                     'redirectUrl' => $order->get_checkout_order_received_url(),
                 ];
             }
-        } elseif ($remoteStatus !== (string) $order->get_meta(self::META_STATUS, true)) {
+        } elseif ($remoteStatus !== $localStatus) {
             $order->update_meta_data(self::META_STATUS, $remoteStatus);
             $order->save();
         }
@@ -285,7 +368,34 @@ final class OrderPaymentService
         return [
             'paid' => false,
             'status' => $remoteStatus,
-            'expiresAt' => (string) ($remote['expiresAt'] ?? $order->get_meta(self::META_EXPIRES_AT, true)),
+            'expiresAt' => (string) ($remote['expiresAt'] ?? $localExpiresAt),
         ];
+    }
+
+    private function acquire_order_lock(int $orderId): bool
+    {
+        $lockKey = 'nemipay_lock_ord_' . $orderId;
+        if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache() && function_exists('wp_cache_add')) {
+            return (bool) wp_cache_add($lockKey, '1', 'nemipay_locks', 15);
+        }
+        if (function_exists('get_transient') && function_exists('set_transient')) {
+            if (get_transient($lockKey) !== false) {
+                return false;
+            }
+            return set_transient($lockKey, '1', 15);
+        }
+        return true;
+    }
+
+    private function release_order_lock(int $orderId): void
+    {
+        $lockKey = 'nemipay_lock_ord_' . $orderId;
+        if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache() && function_exists('wp_cache_delete')) {
+            wp_cache_delete($lockKey, 'nemipay_locks');
+            return;
+        }
+        if (function_exists('delete_transient')) {
+            delete_transient($lockKey);
+        }
     }
 }

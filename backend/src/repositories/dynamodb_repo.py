@@ -10,6 +10,7 @@ from typing import Any
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from models.common import (
@@ -30,15 +31,42 @@ def _encode_cursor(key: dict[str, Any] | None) -> str | None:
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-def _decode_cursor(cursor: str | None) -> dict[str, Any] | None:
+def _decode_and_validate_cursor(
+    cursor: str | None,
+    tenant_id: str,
+    status: str | None,
+) -> dict[str, Any] | None:
     if not cursor:
         return None
     try:
         raw = base64.urlsafe_b64decode(cursor.encode("ascii"))
         data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    except Exception as exc:
+        raise ValueError("INVALID_CURSOR") from exc
+
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise ValueError("INVALID_CURSOR")
+
+    expected_pk = f"TENANT#{tenant_id}"
+    if status:
+        expected_keys = {"PK", "SK", "GSI3PK", "GSI3SK"}
+        if set(data.keys()) != expected_keys:
+            raise ValueError("INVALID_CURSOR")
+        if (
+            data.get("PK") != expected_pk
+            or not str(data.get("SK", "")).startswith("CHARGE#")
+            or data.get("GSI3PK") != f"TENANT#{tenant_id}#STATUS#{status}"
+            or not str(data.get("GSI3SK", "")).startswith("CREATED#")
+        ):
+            raise ValueError("INVALID_CURSOR")
+    else:
+        expected_keys = {"PK", "SK"}
+        if set(data.keys()) != expected_keys:
+            raise ValueError("INVALID_CURSOR")
+        if data.get("PK") != expected_pk or not str(data.get("SK", "")).startswith("CHARGE#"):
+            raise ValueError("INVALID_CURSOR")
+
+    return data
 
 
 def _dynamodb_safe(value: Any) -> Any:
@@ -67,17 +95,25 @@ class DynamoDBRepository:
         dynamodb_resource: Any | None = None,
         dynamodb_client: Any | None = None,
     ) -> None:
+        boto_cfg = Config(
+            connect_timeout=3,
+            read_timeout=10,
+            max_pool_connections=20,
+            retries={"max_attempts": 3, "mode": "standard"},
+        )
         self._table_name = table_name
         self._resource = dynamodb_resource or boto3.resource(
             "dynamodb",
             region_name=region_name,
             endpoint_url=endpoint_url,
+            config=boto_cfg,
         )
         self._table = self._resource.Table(table_name)
         self._client = dynamodb_client or boto3.client(
             "dynamodb",
             region_name=region_name,
             endpoint_url=endpoint_url,
+            config=boto_cfg,
         )
 
     @property
@@ -288,10 +324,15 @@ class DynamoDBRepository:
         items.sort(key=lambda row: str(row.get("registered_at", "")), reverse=True)
         return items[0]
 
-    def find_bank_account_by_pey_id(self, pey_bank_account_id: str) -> dict[str, Any] | None:
+    def find_bank_account_by_pey_id(
+        self, pey_bank_account_id: str, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        key_expr = Key("GSI1PK").eq(f"BANK_ACCOUNT#{pey_bank_account_id}")
+        if tenant_id:
+            key_expr = key_expr & Key("GSI1SK").eq(f"TENANT#{tenant_id}")
         resp = self._table.query(
             IndexName="GSI1",
-            KeyConditionExpression=Key("GSI1PK").eq(f"BANK_ACCOUNT#{pey_bank_account_id}"),
+            KeyConditionExpression=key_expr,
             Limit=1,
         )
         items = resp.get("Items", [])
@@ -420,10 +461,15 @@ class DynamoDBRepository:
         resp = self._table.get_item(Key={"PK": f"TENANT#{tenant_id}", "SK": f"CHARGE#{charge_id}"})
         return resp.get("Item")
 
-    def find_charge_by_pey_qr_id(self, codi_qr_id: str) -> dict[str, Any] | None:
+    def find_charge_by_pey_qr_id(
+        self, codi_qr_id: str, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        key_expr = Key("GSI1PK").eq(f"PEY_QR#{codi_qr_id}")
+        if tenant_id:
+            key_expr = key_expr & Key("GSI1SK").begins_with(f"TENANT#{tenant_id}#")
         resp = self._table.query(
             IndexName="GSI1",
-            KeyConditionExpression=Key("GSI1PK").eq(f"PEY_QR#{codi_qr_id}"),
+            KeyConditionExpression=key_expr,
             Limit=1,
         )
         items = resp.get("Items", [])
@@ -439,69 +485,103 @@ class DynamoDBRepository:
         limit: int = 25,
         cursor: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        exclusive_start = _decode_cursor(cursor)
+        if status:
+            valid_statuses = {s.value for s in ChargeStatus}
+            if status not in valid_statuses:
+                raise ValueError("INVALID_STATUS")
+
+        exclusive_start = _decode_and_validate_cursor(cursor, tenant_id=tenant_id, status=status)
         limit = max(1, min(100, limit))
         needle = query_text.strip().lower() if query_text and query_text.strip() else None
 
-        if status:
-            key_expr = Key("GSI3PK").eq(f"TENANT#{tenant_id}#STATUS#{status}")
-            if date_from and date_to:
-                key_expr = key_expr & Key("GSI3SK").between(
-                    f"CREATED#{date_from}", f"CREATED#{date_to}~"
-                )
-            elif date_from:
-                key_expr = key_expr & Key("GSI3SK").gte(f"CREATED#{date_from}")
-            elif date_to:
-                key_expr = key_expr & Key("GSI3SK").lte(f"CREATED#{date_to}~")
-
-            kwargs: dict[str, Any] = {
-                "IndexName": "GSI3",
-                "KeyConditionExpression": key_expr,
-                "ScanIndexForward": False,
-                "Limit": limit if not needle else 100,
-            }
-            if exclusive_start:
-                kwargs["ExclusiveStartKey"] = exclusive_start
-            resp = self._table.query(**kwargs)
-            rows = resp.get("Items", [])
-            next_cursor = _encode_cursor(resp.get("LastEvaluatedKey"))
-        else:
-            kwargs = {
-                "KeyConditionExpression": Key("PK").eq(f"TENANT#{tenant_id}")
-                & Key("SK").begins_with("CHARGE#"),
-                "ScanIndexForward": False,
-                "Limit": limit if not (needle or date_from or date_to) else 100,
-            }
-            if exclusive_start:
-                kwargs["ExclusiveStartKey"] = exclusive_start
-            resp = self._table.query(**kwargs)
-            rows = resp.get("Items", [])
-            next_cursor = _encode_cursor(resp.get("LastEvaluatedKey"))
+        needs_in_memory_filter = bool(needle or (not status and (date_from or date_to)))
+        max_pages = 3 if needs_in_memory_filter else 1
+        page_limit = 100 if needs_in_memory_filter else limit
 
         filtered: list[dict[str, Any]] = []
-        for row in rows:
-            created = str(row.get("created_at", ""))
-            if not status:
-                if date_from and created < date_from:
-                    continue
-                if date_to and created > f"{date_to}~":
-                    continue
-            if needle:
-                haystack = " ".join(
-                    [
-                        str(row.get("charge_id", "")),
-                        str(row.get("wc_order_id", "")),
-                        str(row.get("wc_order_number", "")),
-                        str(row.get("pey_codi_qr_id", "")),
-                        str(row.get("pey_transaction_id", "")),
-                        str(row.get("concept", "")),
-                    ]
-                ).lower()
-                if needle not in haystack:
-                    continue
-            filtered.append(row)
-            if len(filtered) >= limit:
+        next_key: dict[str, Any] | None = exclusive_start
+        stopped_early = False
+
+        for _ in range(max_pages):
+            if status:
+                key_expr = Key("GSI3PK").eq(f"TENANT#{tenant_id}#STATUS#{status}")
+                if date_from and date_to:
+                    key_expr = key_expr & Key("GSI3SK").between(
+                        f"CREATED#{date_from}", f"CREATED#{date_to}~"
+                    )
+                elif date_from:
+                    key_expr = key_expr & Key("GSI3SK").gte(f"CREATED#{date_from}")
+                elif date_to:
+                    key_expr = key_expr & Key("GSI3SK").lte(f"CREATED#{date_to}~")
+
+                kwargs: dict[str, Any] = {
+                    "IndexName": "GSI3",
+                    "KeyConditionExpression": key_expr,
+                    "ScanIndexForward": False,
+                    "Limit": page_limit,
+                }
+            else:
+                kwargs = {
+                    "KeyConditionExpression": Key("PK").eq(f"TENANT#{tenant_id}")
+                    & Key("SK").begins_with("CHARGE#"),
+                    "ScanIndexForward": False,
+                    "Limit": page_limit,
+                }
+
+            if next_key:
+                kwargs["ExclusiveStartKey"] = next_key
+
+            resp = self._table.query(**kwargs)
+            rows = resp.get("Items", [])
+            last_evaluated = resp.get("LastEvaluatedKey")
+
+            for idx, row in enumerate(rows):
+                created = str(row.get("created_at", ""))
+                if not status:
+                    if date_from and created < date_from:
+                        continue
+                    if date_to and created > f"{date_to}~":
+                        continue
+                if needle:
+                    haystack = " ".join(
+                        [
+                            str(row.get("charge_id", "")),
+                            str(row.get("wc_order_id", "")),
+                            str(row.get("wc_order_number", "")),
+                            str(row.get("pey_codi_qr_id", "")),
+                            str(row.get("pey_transaction_id", "")),
+                            str(row.get("concept", "")),
+                        ]
+                    ).lower()
+                    if needle not in haystack:
+                        continue
+                filtered.append(row)
+                if len(filtered) >= limit:
+                    if idx < len(rows) - 1 or last_evaluated is not None:
+                        stopped_early = True
+                    break
+
+            next_key = last_evaluated
+            if len(filtered) >= limit or not next_key:
                 break
+
+        if stopped_early and filtered:
+            last_row = filtered[-1]
+            if status:
+                cursor_key: dict[str, Any] | None = {
+                    "PK": str(last_row["PK"]),
+                    "SK": str(last_row["SK"]),
+                    "GSI3PK": str(last_row["GSI3PK"]),
+                    "GSI3SK": str(last_row["GSI3SK"]),
+                }
+            else:
+                cursor_key = {
+                    "PK": str(last_row["PK"]),
+                    "SK": str(last_row["SK"]),
+                }
+            next_cursor = _encode_cursor(cursor_key)
+        else:
+            next_cursor = _encode_cursor(next_key)
 
         return filtered, next_cursor
 

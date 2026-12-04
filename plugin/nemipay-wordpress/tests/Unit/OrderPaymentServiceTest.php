@@ -99,7 +99,44 @@ final class OrderPaymentServiceTest extends TestCase
             'amountCents' => 10000,
         ]);
 
+        // Duplicate overpayment transaction ID must not add duplicate notes
+        $service->record_overpayment_alert($order, [
+            'peyTransactionId' => '01TX_SECOND',
+            'amountCents' => 10000,
+        ]);
+
         $this->assertCount(1, $order->notes);
         $this->assertStringContainsString('01TX_SECOND', $order->notes[0]);
+    }
+
+    public function test_rejects_missing_charge_id_and_tenant_mismatch(): void
+    {
+        $vault = new SecretVault('unit-test-key');
+        $options = new OptionsRepository($vault);
+        $options->update_settings(['tenant_id' => 'tenant_store_a']);
+        $logger = new Logger();
+        $client = new AwsApiClient($options, new HmacSigner(), $logger);
+        $service = new OrderPaymentService($client, $options, $logger);
+
+        $order = new WC_Order(504, '100.00', 'MXN');
+        $order->update_meta_data(OrderPaymentService::META_CHARGE_ID, 'chg_504');
+        $order->update_meta_data(OrderPaymentService::META_TENANT_ID, 'tenant_store_a');
+
+        $missingCharge = $service->apply_verified_payment_confirmation(
+            $order,
+            ['amountCents' => 10000, 'currency' => 'MXN'],
+            'AWS_WEBHOOK'
+        );
+        $this->assertFalse($missingCharge['applied']);
+        $this->assertSame('CHARGE_ID_MISMATCH', $missingCharge['reason']);
+
+        $tenantMismatch = $service->apply_verified_payment_confirmation(
+            $order,
+            ['chargeId' => 'chg_504', 'tenantId' => 'tenant_store_b', 'amountCents' => 10000, 'currency' => 'MXN'],
+            'AWS_WEBHOOK'
+        );
+        $this->assertFalse($tenantMismatch['applied']);
+        $this->assertSame('TENANT_MISMATCH', $tenantMismatch['reason']);
+        $this->assertFalse($order->is_paid());
     }
 }

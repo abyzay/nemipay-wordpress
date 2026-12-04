@@ -74,12 +74,13 @@ final class AdminRestController
     public function get_bootstrap(\WP_REST_Request $request): \WP_REST_Response
     {
         $connected = $this->options->is_connected();
+        $refresh = (string) $request->get_param('refresh') === '1';
         $status = null;
         $statusError = null;
 
         if ($connected) {
             try {
-                $status = $this->awsClient->get_tenant_status();
+                $status = $this->get_cached_tenant_status($refresh, $refresh);
                 if (!empty($status['lastWebhookAt'])) {
                     $this->options->update_settings([
                         'webhook_verified_at' => (string) $status['lastWebhookAt'],
@@ -110,9 +111,17 @@ final class AdminRestController
     {
         try {
             $body = $this->get_json_params($request);
-            $apiBaseUrl = isset($body['apiBaseUrl']) ? esc_url_raw(trim((string) $body['apiBaseUrl'])) : '';
+            if ($this->options->is_connected() && empty($body['forceReconnect'])) {
+                return new \WP_REST_Response(
+                    ['error' => ['message' => __('La tienda ya está conectada. Usa forceReconnect para reemplazar la conexión.', 'nemipay-wordpress')]],
+                    409
+                );
+            }
+
+            $apiBaseUrl = isset($body['apiBaseUrl']) ? trim((string) $body['apiBaseUrl']) : '';
             if ($apiBaseUrl !== '') {
-                $this->options->update_settings(['api_base_url' => $apiBaseUrl]);
+                $validatedUrl = OptionsRepository::validate_api_base_url($apiBaseUrl);
+                $this->options->update_settings(['api_base_url' => $validatedUrl]);
             }
 
             $storeName = sanitize_text_field((string) ($body['storeName'] ?? get_bloginfo('name')));
@@ -125,7 +134,7 @@ final class AdminRestController
                 'storeName' => $storeName,
                 'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
                 'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
-                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.0',
+                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1',
             ];
 
             $res = $this->awsClient->register_tenant($payload);
@@ -149,6 +158,7 @@ final class AdminRestController
                 'webhook_url' => $webhookUrl,
                 'onboarding_step' => max(2, (int) ($settings['onboarding_step'] ?? 1)),
             ]);
+            $this->invalidate_tenant_status_cache();
 
             $this->logger->info('Tenant registered in NemiPay AWS backend', [
                 'tenant_id' => $tenantId,
@@ -175,7 +185,7 @@ final class AdminRestController
             $localUpdates = [];
 
             if (isset($body['apiBaseUrl']) && trim((string) $body['apiBaseUrl']) !== '') {
-                $localUpdates['api_base_url'] = esc_url_raw(trim((string) $body['apiBaseUrl']));
+                $localUpdates['api_base_url'] = OptionsRepository::validate_api_base_url((string) $body['apiBaseUrl']);
             }
             if (isset($body['bankAccountMode'])) {
                 $mode = strtoupper(sanitize_text_field((string) $body['bankAccountMode']));
@@ -221,8 +231,9 @@ final class AdminRestController
 
                 if ($awsPayload !== []) {
                     $status = $this->awsClient->update_pey_config($awsPayload);
+                    $this->cache_tenant_status($status);
                 } else {
-                    $status = $this->awsClient->get_tenant_status();
+                    $status = $this->get_cached_tenant_status(true, false);
                 }
 
                 $currentStep = (int) ($this->options->get_settings()['onboarding_step'] ?? 1);
@@ -297,6 +308,7 @@ final class AdminRestController
 
             $res = $this->awsClient->register_bank_account($payload);
             $this->options->update_settings(['bank_account_mode' => 'REGISTERED_BANK_ACCOUNT']);
+            $this->invalidate_tenant_status_cache();
 
             return new \WP_REST_Response($res, 201);
         } catch (\Throwable $e) {
@@ -309,6 +321,9 @@ final class AdminRestController
         try {
             $sync = (string) $request->get_param('sync') === '1';
             $res = $this->awsClient->get_current_bank_account($sync);
+            if ($sync) {
+                $this->invalidate_tenant_status_cache();
+            }
             return new \WP_REST_Response($res, 200);
         } catch (\Throwable $e) {
             return $this->error_response($e);
@@ -318,7 +333,7 @@ final class AdminRestController
     public function test_connection(\WP_REST_Request $request): \WP_REST_Response
     {
         try {
-            $status = $this->awsClient->get_tenant_status();
+            $status = $this->get_cached_tenant_status(true, true);
             $updates = [];
             if (!empty($status['lastWebhookAt'])) {
                 $updates['webhook_verified_at'] = (string) $status['lastWebhookAt'];
@@ -409,6 +424,7 @@ final class AdminRestController
             if (!empty($res['webhookUrl'])) {
                 $this->options->update_settings(['webhook_url' => (string) $res['webhookUrl']]);
             }
+            $this->invalidate_tenant_status_cache();
 
             return new \WP_REST_Response(
                 [
@@ -432,7 +448,7 @@ final class AdminRestController
             $days = max(1, min(90, (int) ($request->get_param('days') ?: 14)));
             $summary = $this->awsClient->get_analytics_summary($days);
             if (!empty($summary['recentCharges']) && is_array($summary['recentCharges'])) {
-                $summary['recentCharges'] = array_map([$this, 'enrich_charge_item'], $summary['recentCharges']);
+                $summary['recentCharges'] = $this->enrich_charge_items($summary['recentCharges']);
             }
             return new \WP_REST_Response($summary, 200);
         } catch (\Throwable $e) {
@@ -453,7 +469,7 @@ final class AdminRestController
             ];
             $res = $this->awsClient->list_charges($filters);
             if (!empty($res['items']) && is_array($res['items'])) {
-                $res['items'] = array_map([$this, 'enrich_charge_item'], $res['items']);
+                $res['items'] = $this->enrich_charge_items($res['items']);
             }
             return new \WP_REST_Response($res, 200);
         } catch (\Throwable $e) {
@@ -501,8 +517,9 @@ final class AdminRestController
         $auditLogs = [];
 
         if ($connected) {
+            $refresh = (string) $request->get_param('refresh') === '1';
             try {
-                $status = $this->awsClient->get_tenant_status();
+                $status = $this->get_cached_tenant_status($refresh, $refresh);
             } catch (\Throwable $e) {
                 $this->logger->warning('Diagnostics tenant status lookup failed', ['error' => $e->getMessage()]);
             }
@@ -652,7 +669,7 @@ final class AdminRestController
             'hposEnabled' => $hposEnabled,
             'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
             'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
-            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.0',
+            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1',
             'siteUrl' => $siteUrl,
             'storeName' => function_exists('get_bloginfo') ? (string) get_bloginfo('name') : '',
             'isHttps' => function_exists('is_ssl') ? is_ssl() : str_starts_with($siteUrl, 'https://'),
@@ -728,17 +745,37 @@ final class AdminRestController
     }
 
     /**
+     * @param array<int, array<string, mixed>> $items
+     * @return array<int, array<string, mixed>>
+     */
+    private function enrich_charge_items(array $items): array
+    {
+        /** @var array<int, \WC_Order|false> $orderCache */
+        $orderCache = [];
+        return array_map(
+            function (array $item) use (&$orderCache): array {
+                return $this->enrich_charge_item($item, $orderCache);
+            },
+            $items
+        );
+    }
+
+    /**
      * @param array<string, mixed> $item
+     * @param array<int, \WC_Order|false> $orderCache
      * @return array<string, mixed>
      */
-    private function enrich_charge_item(array $item): array
+    private function enrich_charge_item(array $item, array &$orderCache = []): array
     {
         $orderId = absint((string) ($item['wcOrderId'] ?? '0'));
         $orderEditUrl = '';
         $customerName = '';
 
         if ($orderId > 0 && function_exists('wc_get_order')) {
-            $order = wc_get_order($orderId);
+            if (!array_key_exists($orderId, $orderCache)) {
+                $orderCache[$orderId] = wc_get_order($orderId);
+            }
+            $order = $orderCache[$orderId];
             if ($order instanceof \WC_Order) {
                 $customerName = trim($order->get_formatted_billing_full_name());
                 if ($customerName === '') {
@@ -755,10 +792,54 @@ final class AdminRestController
         return $item;
     }
 
+    private function get_status_cache_key(): string
+    {
+        $tenantId = $this->options->get_tenant_id();
+        return 'nemipay_st_' . substr(hash('sha256', $tenantId !== '' ? $tenantId : 'default'), 0, 16);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function get_cached_tenant_status(bool $forceRefresh = false, bool $checkPey = false): array
+    {
+        $key = $this->get_status_cache_key();
+        if (!$forceRefresh && function_exists('get_transient')) {
+            $cached = get_transient($key);
+            if (is_array($cached)) {
+                return $cached;
+            }
+        }
+
+        $status = $this->awsClient->get_tenant_status($checkPey);
+        $this->cache_tenant_status($status);
+        return $status;
+    }
+
+    /**
+     * @param array<string, mixed> $status
+     */
+    private function cache_tenant_status(array $status): void
+    {
+        if (function_exists('set_transient')) {
+            set_transient($this->get_status_cache_key(), $status, 45);
+        }
+    }
+
+    private function invalidate_tenant_status_cache(): void
+    {
+        if (function_exists('delete_transient')) {
+            delete_transient($this->get_status_cache_key());
+        }
+    }
+
     private function error_response(\Throwable $e): \WP_REST_Response
     {
         $code = (int) $e->getCode();
         $status = ($code >= 400 && $code < 600) ? $code : 502;
+        if ($e instanceof \InvalidArgumentException && $status >= 500) {
+            $status = 400;
+        }
         return new \WP_REST_Response(
             [
                 'error' => [

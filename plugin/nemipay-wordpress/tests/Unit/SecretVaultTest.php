@@ -24,4 +24,12 @@ final class SecretVaultTest extends TestCase
 
         $this->assertNull($vault->decrypt($tampered));
     }
+
+    public function test_empty_plaintext_and_invalid_prefix_handling(): void
+    {
+        $vault = new SecretVault('test-master-key-material');
+        $this->assertSame('', $vault->encrypt(''));
+        $this->assertNull($vault->decrypt(''));
+        $this->assertNull($vault->decrypt('unknown_prefix:abc'));
+    }
 }

@@ -15,7 +15,12 @@ from models.common import (
     normalize_num_ref,
     pesos_to_cents,
 )
-from security.crypto_utils import validate_clabe_checksum
+from security.crypto_utils import (
+    is_valid_resource_id,
+    is_valid_tenant_id,
+    is_valid_webhook_token,
+    validate_clabe_checksum,
+)
 from security.hmac_auth import HmacAuthError, sign_request, verify_hmac_request
 from security.sanitizer import mask_clabe, sanitize_for_log
 from security.ssrf import SsrfBlockedError, validate_callback_url
@@ -229,3 +234,46 @@ def test_hmac_body_hash_authorizer_mode_without_raw_body() -> None:
             now_epoch=now,
         )
     assert exc_missing.value.code == "INVALID_CONTENT_HASH"
+
+
+def test_ssrf_blocks_cgnat_arpa_query_fragment_and_traversal() -> None:
+    public_resolver = lambda h, p: [(2, 1, 6, "", ("93.184.216.34", p))]
+    cgnat_dns = lambda h, p: [(2, 1, 6, "", ("100.64.0.1", p))]
+
+    with pytest.raises(SsrfBlockedError):
+        validate_callback_url("https://cgnat.attacker.com", resolver=cgnat_dns)
+
+    for bad in (
+        "https://tienda.example.com?redirect=1",
+        "https://tienda.example.com#frag",
+        "https://tienda.example.com/../admin",
+        "https://1.168.192.in-addr.arpa",
+        "https://100.64.10.20",
+    ):
+        with pytest.raises(SsrfBlockedError):
+            validate_callback_url(bad, resolver=public_resolver)
+
+
+def test_identifier_validators_and_extended_sanitizer() -> None:
+    assert is_valid_tenant_id("01JDEMO1234567890ABCDEFGHJ") is True
+    assert is_valid_tenant_id("tenant_1") is True
+    for bad_id in ("", "../secret", "tenant#1", "tenant/sub", "tenant*"):
+        assert is_valid_tenant_id(bad_id) is False
+        assert is_valid_resource_id(bad_id) is False
+
+    assert is_valid_webhook_token("wh_AbCdEf0123456789_xyz") is True
+    assert is_valid_webhook_token("short") is False
+    assert is_valid_webhook_token("wh_../traversal_12345678") is False
+
+    cleaned = sanitize_for_log(
+        {
+            "clientSecret": "npcs_abc123",
+            "callback": "npcb_xyz789",
+            "orderKey": "wc_order_secret_key",
+            "msg": "Header Bearer tok_secret_123 rejected",
+        }
+    )
+    assert cleaned["clientSecret"] == "[REDACTED]"
+    assert cleaned["callback"] == "[REDACTED]"
+    assert cleaned["orderKey"] == "[REDACTED]"
+    assert cleaned["msg"] == "Header Bearer [REDACTED] rejected"
