@@ -24,6 +24,7 @@ build/
 # Node / AWS CDK
 node_modules/
 cdk.out/
+infrastructure/cdk.context.json
 infrastructure/lib/*.js
 infrastructure/lib/*.d.ts
 infrastructure/bin/*.js

@@ -202,7 +202,7 @@ def test_apigw_request_authorizer_omits_body_and_handler_verifies_body_hash(aws_
         "path": "/dev/v1/tenants/me/pey-config",
         "headers": headers,
         "queryStringParameters": None,
-        "methodArn": "arn:aws:execute-api:us-east-2:868701002300:api123/dev/PUT/v1/tenants/me/pey-config",
+        "methodArn": "arn:aws:execute-api:us-east-2:123456789012:api123/dev/PUT/v1/tenants/me/pey-config",
         "requestContext": {"stage": "dev", "httpMethod": "PUT"},
     }
     policy = authorizer.authorize_event(apigw_auth_event, aws_env)

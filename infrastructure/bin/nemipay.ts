@@ -3,7 +3,6 @@ import * as cdk from 'aws-cdk-lib';
 import { ApiStack } from '../lib/api-stack';
 import { resolveEnvConfig } from '../lib/config';
 import { DatabaseStack } from '../lib/database-stack';
-import { DemoStoreStack } from '../lib/demo-store-stack';
 import { ObservabilityStack } from '../lib/observability-stack';
 import { SecurityStack } from '../lib/security-stack';
 
@@ -67,20 +66,3 @@ observabilityStack.addDependency(apiStack);
 cdk.Tags.of(app).add('Project', 'nemipay-wordpress');
 cdk.Tags.of(app).add('Environment', config.envName);
 cdk.Tags.of(app).add('ManagedBy', 'aws-cdk');
-
-const deployDemoStore =
-  String(app.node.tryGetContext('deployDemoStore') ?? '').toLowerCase() === 'true';
-
-if (deployDemoStore) {
-  const demoAccount = process.env.CDK_DEFAULT_ACCOUNT ?? '868701002300';
-  const demoApiBaseUrl = String(
-    app.node.tryGetContext('demoApiBaseUrl') ??
-      'https://f0hxiy9wm1.execute-api.us-east-2.amazonaws.com/dev',
-  );
-  new DemoStoreStack(app, `NemiPayDemoStoreStack-${config.envName}`, {
-    env: { account: demoAccount, region },
-    config,
-    apiBaseUrl: demoApiBaseUrl,
-    description: `NemiPay live WordPress + WooCommerce HTTPS demo store (${config.envName})`,
-  });
-}

@@ -1,10 +1,8 @@
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { ApiStack } from '../lib/api-stack';
 import { NemiPayEnvConfig } from '../lib/config';
 import { DatabaseStack } from '../lib/database-stack';
-import { DemoStoreStack } from '../lib/demo-store-stack';
 import { ObservabilityStack } from '../lib/observability-stack';
 import { SecurityStack } from '../lib/security-stack';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -180,47 +178,5 @@ describe('NemiPay AWS CDK Infrastructure', () => {
   test('ObservabilityStack provisions CloudWatch dashboard and 4 alarms', () => {
     observabilityTemplate.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
     observabilityTemplate.resourceCountIs('AWS::CloudWatch::Alarm', 4);
-  });
-
-  test('DemoStoreStack provisions hardened EC2 (IMDSv2, no SSH) behind Elastic IP and Caddy HTTPS', () => {
-    const demoApp = new cdk.App();
-    const env = { account: '123456789012', region: 'us-east-2' };
-    const vpcStack = new cdk.Stack(demoApp, 'TestVpcStack', { env });
-    const mockVpc = new ec2.Vpc(vpcStack, 'MockVpc', { maxAzs: 2, natGateways: 0 });
-    const demoStack = new DemoStoreStack(demoApp, 'TestDemoStoreStack', {
-      env,
-      config: {
-        envName: 'dev',
-        removalPolicy: cdk.RemovalPolicy.DESTROY,
-        logRetention: logs.RetentionDays.ONE_WEEK,
-        throttlingRateLimit: 25,
-        throttlingBurstLimit: 50,
-        peyBaseUrl: 'https://api.pey.mx',
-        minChargeCents: 1,
-        maxChargeCents: 1250000,
-        defaultCheckoutTtlSeconds: 600,
-        skipBundling: true,
-      },
-      apiBaseUrl: 'https://api.example.com/dev',
-      vpc: mockVpc,
-    });
-    const demoTemplate = Template.fromStack(demoStack);
-
-    demoTemplate.hasResourceProperties('AWS::EC2::Instance', {
-      InstanceType: 't3.small',
-    });
-    demoTemplate.hasResourceProperties('AWS::EC2::LaunchTemplate', {
-      LaunchTemplateData: Match.objectLike({
-        MetadataOptions: Match.objectLike({ HttpTokens: 'required' }),
-      }),
-    });
-    demoTemplate.resourceCountIs('AWS::EC2::EIP', 1);
-    demoTemplate.resourceCountIs('AWS::EC2::EIPAssociation', 1);
-    demoTemplate.hasResourceProperties('AWS::EC2::SecurityGroup', {
-      SecurityGroupIngress: Match.arrayWith([
-        Match.objectLike({ IpProtocol: 'tcp', FromPort: 80, ToPort: 80 }),
-        Match.objectLike({ IpProtocol: 'tcp', FromPort: 443, ToPort: 443 }),
-      ]),
-    });
   });
 });

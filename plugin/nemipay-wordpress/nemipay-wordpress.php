@@ -2,7 +2,7 @@
 /**
  * Plugin Name: NemiPay para WooCommerce
  * Plugin URI: https://github.com/abyzay/nemipay
- * Description: Pasarela de pagos oficial que permite a cualquier comercio con WordPress y WooCommerce aceptar pagos CoDi mediante códigos QR generados por Pey.
+ * Description: Pasarela de pagos que permite a cualquier comercio con WordPress y WooCommerce aceptar pagos CoDi mediante códigos QR generados por Pey.
  * Version: 1.0.0
  * Author: NemiPay
  * Author URI: https://nemipay.netlify.app/

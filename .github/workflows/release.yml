@@ -1,0 +1,76 @@
+name: Release WordPress Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build nemipay-wordpress.zip
+        run: |
+          python3 - <<'PY'
+          import os
+          import time
+          import zipfile
+
+          plugin_dir = os.path.abspath("plugin/nemipay-wordpress")
+          os.makedirs("dist", exist_ok=True)
+          zip_path = os.path.abspath("dist/nemipay-wordpress.zip")
+
+          excluded_dirs = {"tests", ".git", ".github", "__pycache__", "node_modules"}
+          excluded_files = {"phpunit.xml.dist", ".DS_Store", "Thumbs.db", ".phpunit.result.cache"}
+          excluded_exts = {".log", ".tmp", ".bak"}
+
+          def write_dir_entry(zf, arc_dir, mtime_src):
+              name = arc_dir if arc_dir.endswith("/") else arc_dir + "/"
+              dt = time.localtime(os.path.getmtime(mtime_src))[:6]
+              zi = zipfile.ZipInfo(name, date_time=dt)
+              zi.create_system = 3
+              zi.external_attr = (0o40755 << 16) | 0x10
+              zf.writestr(zi, b"")
+
+          count = 0
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              write_dir_entry(zf, "nemipay-wordpress/", plugin_dir)
+              for root, dirs, files in os.walk(plugin_dir):
+                  dirs[:] = sorted(d for d in dirs if d not in excluded_dirs and not d.startswith("."))
+                  for d in dirs:
+                      full_dir = os.path.join(root, d)
+                      rel_dir = os.path.relpath(full_dir, plugin_dir).replace(os.sep, "/")
+                      write_dir_entry(zf, f"nemipay-wordpress/{rel_dir}/", full_dir)
+                  for fname in sorted(files):
+                      if fname in excluded_files or fname.startswith("."):
+                          continue
+                      _, ext = os.path.splitext(fname.lower())
+                      if ext in excluded_exts:
+                          continue
+                      full_path = os.path.join(root, fname)
+                      rel_path = os.path.relpath(full_path, plugin_dir).replace(os.sep, "/")
+                      arc_name = f"nemipay-wordpress/{rel_path}"
+                      dt = time.localtime(os.path.getmtime(full_path))[:6]
+                      zi = zipfile.ZipInfo(arc_name, date_time=dt)
+                      zi.create_system = 3
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      zi.external_attr = 0o100644 << 16
+                      with open(full_path, "rb") as f:
+                          zf.writestr(zi, f.read(), compress_type=zipfile.ZIP_DEFLATED)
+                      count += 1
+          print(f"ZIP_CREATED entries={count} path={zip_path}")
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/nemipay-wordpress.zip \
+            --title "NemiPay para WooCommerce ${GITHUB_REF_NAME}" \
+            --notes "Lanzamiento ${GITHUB_REF_NAME} del plugin NemiPay para WooCommerce (cobros CoDi vía QR con Pey y backend serverless AWS)."
