@@ -1,0 +1,293 @@
+:root {
+  --np-primary: #7200D9;
+  --np-primary-bright: #6500E8;
+  --np-accent: #A94BEE;
+  --np-lavender: #F5F0FF;
+  --np-lavender-border: #DCC7FA;
+  --np-surface: #FFFFFF;
+  --np-text: #17123A;
+  --np-muted: #625C70;
+  --np-success: #16A36A;
+  --np-success-bg: #E6F7EF;
+  --np-error: #EF4444;
+  --np-error-bg: #FEECEC;
+  --np-warning-bg: #FFF7E6;
+  --np-warning: #B7791F;
+}
+
+.nemipay-checkout-wrap {
+  max-width: 820px;
+  margin: 24px auto;
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--np-text);
+}
+
+.nemipay-checkout-card {
+  background: var(--np-surface);
+  border: 1px solid var(--np-lavender-border);
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: 0 12px 32px rgba(23, 18, 58, 0.08);
+}
+
+.nemipay-checkout-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid #F0EDF4;
+}
+
+.nemipay-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.nemipay-brand-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+
+.nemipay-badge-codi {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--np-lavender);
+  color: var(--np-primary);
+  margin-bottom: 4px;
+}
+
+.nemipay-checkout-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--np-text);
+}
+
+.nemipay-amount-box {
+  text-align: right;
+  background: var(--np-lavender);
+  border: 1px solid var(--np-lavender-border);
+  border-radius: 16px;
+  padding: 12px 18px;
+}
+
+.nemipay-amount-label {
+  display: block;
+  font-size: 12px;
+  color: var(--np-muted);
+}
+
+.nemipay-amount-value {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--np-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.nemipay-currency-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--np-muted);
+}
+
+.nemipay-checkout-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 290px) 1fr;
+  gap: 28px;
+  margin-top: 24px;
+  align-items: start;
+}
+
+.nemipay-qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.nemipay-qr-frame {
+  width: 260px;
+  height: 260px;
+  background: #FFFFFF;
+  border: 2px solid var(--np-lavender-border);
+  border-radius: 18px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(114, 0, 217, 0.08);
+}
+
+.nemipay-qr-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.nemipay-hidden {
+  display: none !important;
+}
+
+.nemipay-qr-placeholder {
+  text-align: center;
+  font-size: 13px;
+  color: var(--np-muted);
+  padding: 12px;
+}
+
+.nemipay-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--np-lavender);
+  color: var(--np-text);
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nemipay-dot-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--np-primary);
+  animation: nemipay-pulse 1.5s infinite;
+}
+
+.nemipay-qr-ref {
+  margin: 0;
+  font-size: 12px;
+  color: var(--np-muted);
+}
+
+.nemipay-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--np-lavender);
+  border: 1px solid var(--np-lavender-border);
+  border-radius: 14px;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--np-text);
+  margin-bottom: 18px;
+}
+
+.nemipay-status-banner.is-confirmed {
+  background: var(--np-success-bg);
+  border-color: var(--np-success);
+  color: var(--np-success);
+}
+
+.nemipay-status-banner.is-expired {
+  background: var(--np-warning-bg);
+  border-color: var(--np-warning);
+  color: var(--np-warning);
+}
+
+.nemipay-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--np-lavender-border);
+  border-top-color: var(--np-primary);
+  border-radius: 50%;
+  animation: nemipay-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+
+.nemipay-steps-list {
+  margin: 0 0 20px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nemipay-steps-list li strong {
+  display: block;
+  font-size: 14px;
+  color: var(--np-text);
+}
+
+.nemipay-steps-list li span {
+  font-size: 13px;
+  color: var(--np-muted);
+}
+
+.nemipay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.nemipay-btn {
+  border: none;
+  border-radius: 14px;
+  padding: 11px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.nemipay-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.nemipay-btn-primary {
+  background: linear-gradient(135deg, var(--np-primary-bright), var(--np-accent));
+  color: #FFFFFF;
+}
+
+.nemipay-btn-secondary {
+  background: var(--np-lavender);
+  color: var(--np-primary);
+  border: 1px solid var(--np-lavender-border);
+}
+
+.nemipay-security-note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--np-muted);
+}
+
+.nemipay-alert-error {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--np-error-bg);
+  color: var(--np-error);
+  font-size: 14px;
+}
+
+@keyframes nemipay-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes nemipay-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (max-width: 700px) {
+  .nemipay-checkout-grid {
+    grid-template-columns: 1fr;
+  }
+  .nemipay-amount-box {
+    width: 100%;
+    text-align: left;
+  }
+}

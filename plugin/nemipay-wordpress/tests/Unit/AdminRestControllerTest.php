@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+use NemiPay\WooCommerce\Admin\AdminMenu;
+use NemiPay\WooCommerce\Api\AwsApiClient;
+use NemiPay\WooCommerce\Api\HmacSigner;
+use NemiPay\WooCommerce\Config\OptionsRepository;
+use NemiPay\WooCommerce\Crypto\SecretVault;
+use NemiPay\WooCommerce\Rest\AdminRestController;
+use NemiPay\WooCommerce\Support\Logger;
+use PHPUnit\Framework\TestCase;
+
+final class AdminRestControllerTest extends TestCase
+{
+    public function test_autoloader_loads_admin_menu_class(): void
+    {
+        $this->assertTrue(class_exists(AdminMenu::class));
+    }
+
+    public function test_check_admin_permission_enforces_manage_woocommerce_capability(): void
+    {
+        $vault = new SecretVault('unit-test-key');
+        $options = new OptionsRepository($vault);
+        $logger = new Logger();
+        $client = new AwsApiClient($options, new HmacSigner(), $logger);
+        $controller = new AdminRestController($options, $client, $logger);
+        $request = new WP_REST_Request();
+
+        $GLOBALS['nemipay_test_cap'] = false;
+        $denied = $controller->check_admin_permission($request);
+        $this->assertInstanceOf(WP_Error::class, $denied);
+        $this->assertSame(403, $denied->data['status'] ?? null);
+
+        $GLOBALS['nemipay_test_cap'] = true;
+        $allowed = $controller->check_admin_permission($request);
+        $this->assertTrue($allowed);
+    }
+}

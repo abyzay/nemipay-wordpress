@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 28" fill="none">
+  <rect width="88" height="28" rx="8" fill="#F5F0FF"/>
+  <rect x="0.5" y="0.5" width="87" height="27" rx="7.5" stroke="#DCC7FA"/>
+  <circle cx="14" cy="14" r="5" fill="#7200D9"/>
+  <text x="24" y="18" font-family="Arial, sans-serif" font-size="12" font-weight="700" fill="#17123A">CoDi® QR</text>
+</svg>

@@ -1,0 +1,6 @@
+boto3>=1.35.0,<2.0.0
+pydantic>=2.9.0,<3.0.0
+httpx>=0.27.2,<1.0.0
+standardwebhooks>=1.0.0,<2.0.0
+python-ulid>=2.7.0,<4.0.0
+aws-lambda-powertools>=3.2.0,<4.0.0
