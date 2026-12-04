@@ -607,7 +607,7 @@
     function renderTools() {
         var d = state.diagnostics;
         if (!d) {
-            return '<div class="np-card"><div class="np-empty">Cargando diagnóstico y registros...</div></div>';
+            return '<div class="np-card"><div class="np-empty">Cargando diagnóstico...</div></div>';
         }
         var checksRows = (d.checks || []).map(function (c) {
             return '<tr>'
@@ -617,30 +617,12 @@
                 + '</tr>';
         }).join('');
 
-        var localLogsHtml = (d.localLogs && d.localLogs.length)
-            ? d.localLogs.map(function (l) {
-                return '<div class="np-activity-item"><div><strong>[' + escHtml(l.level) + '] ' + escHtml(l.message) + '</strong><div class="np-card-sub np-mono">' + escHtml(JSON.stringify(l.context || {})) + '</div></div><span class="np-card-sub">' + escHtml(formatDateTime(l.timestamp)) + '</span></div>';
-            }).join('')
-            : '<div class="np-empty">Sin eventos locales registrados aún.</div>';
-
-        var auditHtml = (d.auditLogs && d.auditLogs.length)
-            ? d.auditLogs.map(function (a) {
-                return '<div class="np-activity-item"><div><strong>' + escHtml(a.action) + '</strong> (' + escHtml(a.actor) + ')<div class="np-card-sub np-mono">' + escHtml(a.targetId || '') + ' · ' + escHtml(JSON.stringify(a.details || {})) + '</div></div><div>' + statusBadge(a.result) + '<div class="np-card-sub">' + escHtml(formatDateTime(a.timestamp)) + '</div></div></div>';
-            }).join('')
-            : '<div class="np-empty">Conecta tu tienda para consultar la auditoría en DynamoDB.</div>';
-
-        return '<div class="np-card" style="margin-bottom:18px;">'
+        return '<div class="np-card">'
             + '<div class="np-card-header"><div class="np-card-title-wrap"><span class="np-title-icon">' + ICONS.activity + '</span><div><h3 class="np-card-title">Diagnóstico del Plugin y Conexión Pey</h3><p class="np-card-sub">Verificación en tiempo real sin exponer secretos</p></div></div>'
             + '<div style="display:flex;gap:8px;flex-wrap:wrap;">'
             + '<button type="button" class="np-btn np-btn-primary np-btn-sm" id="np-tool-test-conn">Probar conexión Pey</button>'
-            + '<button type="button" class="np-btn np-btn-secondary np-btn-sm" id="np-tool-refresh-diag">Refrescar diagnóstico</button>'
-            + '<button type="button" class="np-btn np-btn-ghost np-btn-sm" id="np-tool-clear-logs">Limpiar logs locales</button>'
             + '</div></div>'
             + '<div class="np-table-wrap"><table class="np-table"><thead><tr><th>Verificación</th><th>Valor</th><th>Estado</th></tr></thead><tbody>' + checksRows + '</tbody></table></div>'
-            + '</div>'
-            + '<div class="np-two-col">'
-            + '<div class="np-card"><div class="np-card-header"><h3 class="np-card-title">Logs locales WooCommerce (sanitizados)</h3></div><div class="np-activity-list">' + localLogsHtml + '</div></div>'
-            + '<div class="np-card"><div class="np-card-header"><h3 class="np-card-title">Auditoría AWS DynamoDB</h3></div><div class="np-activity-list">' + auditHtml + '</div></div>'
             + '</div>';
     }
 
@@ -1161,25 +1143,6 @@
                 apiRequest('/test-connection', { method: 'POST', body: {} }).then(function (data) {
                     showToast((data.status && data.status.peyConnectivityMessage) || 'Prueba ejecutada.', data.status && data.status.peyConnectivityOk ? 'success' : 'error');
                     return Promise.all([loadBootstrap(), loadDiagnostics()]);
-                }).then(render).catch(function (err) {
-                    showToast(err.message, 'error');
-                });
-            });
-        }
-
-        var toolRefreshBtn = document.getElementById('np-tool-refresh-diag');
-        if (toolRefreshBtn) {
-            toolRefreshBtn.addEventListener('click', function () {
-                loadDiagnostics().then(render);
-            });
-        }
-
-        var toolClearBtn = document.getElementById('np-tool-clear-logs');
-        if (toolClearBtn) {
-            toolClearBtn.addEventListener('click', function () {
-                apiRequest('/logs/clear', { method: 'POST', body: {} }).then(function () {
-                    showToast('Logs locales limpiados.', 'success');
-                    return loadDiagnostics();
                 }).then(render).catch(function (err) {
                     showToast(err.message, 'error');
                 });
