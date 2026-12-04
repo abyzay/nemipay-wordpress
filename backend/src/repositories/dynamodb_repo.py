@@ -837,6 +837,94 @@ class DynamoDBRepository:
         )
         return resp.get("Items", [])
 
+    def record_charge_transition_metric(
+        self,
+        tenant_id: str,
+        from_status: ChargeStatus,
+        to_status: ChargeStatus,
+        created_day_iso: str,
+        paid_day_iso: str | None = None,
+        confirmed_cents: int = 0,
+    ) -> None:
+        """Atomically move daily metric counts when a charge transitions between statuses."""
+        prev_pending = -1 if from_status == ChargeStatus.AWAITING_PAYMENT else 0
+        prev_expired = -1 if from_status == ChargeStatus.EXPIRED else 0
+        prev_failed = -1 if from_status == ChargeStatus.CANCELLED else 0
+
+        if to_status == ChargeStatus.CONFIRMED:
+            target_day = paid_day_iso or created_day_iso
+            if target_day == created_day_iso:
+                self.increment_daily_metric(
+                    tenant_id=tenant_id,
+                    day_iso=created_day_iso,
+                    confirmed_delta=1,
+                    confirmed_cents_delta=confirmed_cents,
+                    pending_delta=prev_pending,
+                    failed_delta=prev_failed,
+                    expired_delta=prev_expired,
+                )
+            else:
+                if prev_pending or prev_failed or prev_expired:
+                    self.increment_daily_metric(
+                        tenant_id=tenant_id,
+                        day_iso=created_day_iso,
+                        pending_delta=prev_pending,
+                        failed_delta=prev_failed,
+                        expired_delta=prev_expired,
+                    )
+                self.increment_daily_metric(
+                    tenant_id=tenant_id,
+                    day_iso=target_day,
+                    confirmed_delta=1,
+                    confirmed_cents_delta=confirmed_cents,
+                )
+            return
+
+        new_expired = 1 if to_status == ChargeStatus.EXPIRED else 0
+        new_failed = (
+            1
+            if to_status in (ChargeStatus.FAILED, ChargeStatus.CANCELLED, ChargeStatus.UNDER_REVIEW)
+            else 0
+        )
+        self.increment_daily_metric(
+            tenant_id=tenant_id,
+            day_iso=created_day_iso,
+            pending_delta=prev_pending,
+            failed_delta=prev_failed + new_failed,
+            expired_delta=prev_expired + new_expired,
+        )
+
+    def count_charges_by_status(
+        self,
+        tenant_id: str,
+        status: ChargeStatus,
+        start_day_iso: str,
+        end_day_iso: str,
+    ) -> int:
+        """Count charges for a tenant and status in a date range using GSI3."""
+        total = 0
+        next_key: dict[str, Any] | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "IndexName": "GSI3",
+                "Select": "COUNT",
+                "KeyConditionExpression": Key("GSI3PK").eq(
+                    f"TENANT#{tenant_id}#STATUS#{status.value}"
+                )
+                & Key("GSI3SK").between(
+                    f"CREATED#{start_day_iso}",
+                    f"CREATED#{end_day_iso}~",
+                ),
+            }
+            if next_key:
+                kwargs["ExclusiveStartKey"] = next_key
+            resp = self._table.query(**kwargs)
+            total += int(resp.get("Count", 0))
+            next_key = resp.get("LastEvaluatedKey")
+            if not next_key:
+                break
+        return total
+
     def write_audit_log(
         self,
         tenant_id: str,

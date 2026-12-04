@@ -231,6 +231,8 @@ class WebhookService:
             return {"received": True, "matched": False}
 
         charge_id = str(charge["charge_id"])
+        previous_status = ChargeStatus(str(charge["status"]))
+        created_day_iso = str(charge["created_at"])[:10]
         expected_qr_id = charge.get("pey_codi_qr_id")
         if expected_qr_id and expected_qr_id != parsed.codiQrId:
             updated_mismatch, transitioned_mismatch = self._repo.transition_charge_status(
@@ -248,6 +250,12 @@ class WebhookService:
                 },
             )
             if transitioned_mismatch and updated_mismatch:
+                self._repo.record_charge_transition_metric(
+                    tenant_id=tenant_id,
+                    from_status=previous_status,
+                    to_status=ChargeStatus.UNDER_REVIEW,
+                    created_day_iso=created_day_iso,
+                )
                 self._enqueuer.enqueue(
                     WpCallbackMessage(
                         eventType="payment.under_review",
@@ -287,6 +295,12 @@ class WebhookService:
                 },
             )
             if transitioned_amt and updated_amt:
+                self._repo.record_charge_transition_metric(
+                    tenant_id=tenant_id,
+                    from_status=previous_status,
+                    to_status=ChargeStatus.UNDER_REVIEW,
+                    created_day_iso=created_day_iso,
+                )
                 self._enqueuer.enqueue(
                     WpCallbackMessage(
                         eventType="payment.under_review",
@@ -382,11 +396,13 @@ class WebhookService:
 
         if transitioned and updated:
             day_iso = paid_at_iso[:10]
-            self._repo.increment_daily_metric(
+            self._repo.record_charge_transition_metric(
                 tenant_id=tenant_id,
-                day_iso=day_iso,
-                confirmed_delta=1,
-                confirmed_cents_delta=expected_cents,
+                from_status=current_status,
+                to_status=ChargeStatus.CONFIRMED,
+                created_day_iso=created_day_iso,
+                paid_day_iso=day_iso,
+                confirmed_cents=expected_cents,
             )
             queued = self._enqueuer.enqueue(
                 WpCallbackMessage(

@@ -67,8 +67,11 @@ class ReconcileService:
                         extra_updates={"failure_reason": "CREATION_TIMEOUT"},
                     )
                     if transitioned:
-                        self._repo.increment_daily_metric(
-                            tenant_id, str(charge["created_at"])[:10], failed_delta=1
+                        self._repo.record_charge_transition_metric(
+                            tenant_id=tenant_id,
+                            from_status=status,
+                            to_status=ChargeStatus.FAILED,
+                            created_day_iso=str(charge["created_at"])[:10],
                         )
                     return updated or charge
             elif status == ChargeStatus.AWAITING_PAYMENT and past_grace:
@@ -79,8 +82,11 @@ class ReconcileService:
                     allowed_from=(ChargeStatus.AWAITING_PAYMENT,),
                 )
                 if transitioned:
-                    self._repo.increment_daily_metric(
-                        tenant_id, str(charge["created_at"])[:10], expired_delta=1
+                    self._repo.record_charge_transition_metric(
+                        tenant_id=tenant_id,
+                        from_status=status,
+                        to_status=ChargeStatus.EXPIRED,
+                        created_day_iso=str(charge["created_at"])[:10],
                     )
                 return updated or charge
             return charge
@@ -100,8 +106,11 @@ class ReconcileService:
                     allowed_from=(ChargeStatus.AWAITING_PAYMENT,),
                 )
                 if transitioned:
-                    self._repo.increment_daily_metric(
-                        tenant_id, str(charge["created_at"])[:10], expired_delta=1
+                    self._repo.record_charge_transition_metric(
+                        tenant_id=tenant_id,
+                        from_status=status,
+                        to_status=ChargeStatus.EXPIRED,
+                        created_day_iso=str(charge["created_at"])[:10],
                     )
                 return updated or charge
             raise DomainError(
@@ -130,6 +139,12 @@ class ReconcileService:
                     },
                 )
                 if transitioned and updated:
+                    self._repo.record_charge_transition_metric(
+                        tenant_id=tenant_id,
+                        from_status=status,
+                        to_status=ChargeStatus.UNDER_REVIEW,
+                        created_day_iso=str(charge["created_at"])[:10],
+                    )
                     self._enqueuer.enqueue(
                         WpCallbackMessage(
                             eventType="payment.under_review",
@@ -165,11 +180,13 @@ class ReconcileService:
                 },
             )
             if transitioned and updated:
-                self._repo.increment_daily_metric(
+                self._repo.record_charge_transition_metric(
                     tenant_id=tenant_id,
-                    day_iso=paid_at_iso[:10],
-                    confirmed_delta=1,
-                    confirmed_cents_delta=expected_cents,
+                    from_status=status,
+                    to_status=ChargeStatus.CONFIRMED,
+                    created_day_iso=str(charge["created_at"])[:10],
+                    paid_day_iso=paid_at_iso[:10],
+                    confirmed_cents=expected_cents,
                 )
                 queued = self._enqueuer.enqueue(
                     WpCallbackMessage(
@@ -208,8 +225,11 @@ class ReconcileService:
                 allowed_from=(ChargeStatus.AWAITING_PAYMENT,),
             )
             if transitioned:
-                self._repo.increment_daily_metric(
-                    tenant_id, str(charge["created_at"])[:10], expired_delta=1
+                self._repo.record_charge_transition_metric(
+                    tenant_id=tenant_id,
+                    from_status=status,
+                    to_status=ChargeStatus.EXPIRED,
+                    created_day_iso=str(charge["created_at"])[:10],
                 )
             return updated or charge
 

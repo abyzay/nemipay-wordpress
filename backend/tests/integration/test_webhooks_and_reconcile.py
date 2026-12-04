@@ -10,8 +10,8 @@ import httpx
 import respx
 
 from conftest import make_apigw_event, register_sample_tenant, sign_standard_webhook
-from handlers import charges, pey_webhook
-from models.common import ChargeStatus, iso_from_epoch, utc_now_epoch
+from handlers import analytics, charges, pey_webhook
+from models.common import ChargeStatus, iso_from_epoch, utc_now_epoch, utc_now_iso
 
 
 @respx.mock
@@ -212,3 +212,16 @@ def test_scheduled_reconcile_confirms_paid_and_expires_unpaid(aws_env) -> None:
 
     assert aws_env.repo.get_charge(tenant.tenant_id, c_paid["chargeId"])["status"] == ChargeStatus.CONFIRMED.value
     assert aws_env.repo.get_charge(tenant.tenant_id, c_exp["chargeId"])["status"] == ChargeStatus.EXPIRED.value
+
+    # Corrupt historical DailyMetrics pending_count to prove AnalyticsSummary stays exact from GSI3
+    aws_env.repo.increment_daily_metric(tenant.tenant_id, utc_now_iso()[:10], pending_delta=5)
+    summary_resp = analytics.dispatch(
+        make_apigw_event("GET", "/v1/tenants/me/analytics/summary", tenant_id=tenant.tenant_id),
+        aws_env,
+    )
+    assert summary_resp["statusCode"] == 200
+    summary = json.loads(summary_resp["body"])
+    assert summary["totalConfirmedCount"] == 1
+    assert summary["totalPendingCount"] == 0
+    assert summary["totalExpiredCount"] == 1
+    assert summary["totalFailedCount"] == 0

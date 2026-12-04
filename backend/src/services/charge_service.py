@@ -382,6 +382,12 @@ class ChargeService:
             extra_updates={"failure_reason": "CANCELLED_BY_MERCHANT"},
         )
         if transitioned:
+            self._repo.record_charge_transition_metric(
+                tenant_id=tenant_id,
+                from_status=current,
+                to_status=ChargeStatus.CANCELLED,
+                created_day_iso=str(charge["created_at"])[:10],
+            )
             self._repo.write_audit_log(
                 tenant_id=tenant_id,
                 actor="merchant_admin",

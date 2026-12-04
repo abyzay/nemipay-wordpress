@@ -532,7 +532,11 @@
             totalConfirmedCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalExpiredCount: 0,
             series: [], recentCharges: [],
         };
-        var totalTx = Number(a.totalConfirmedCount || 0) + Number(a.totalPendingCount || 0) + Number(a.totalFailedCount || 0) + Number(a.totalExpiredCount || 0);
+        var confirmedCnt = Math.max(0, Number(a.totalConfirmedCount || 0));
+        var pendingCnt = Math.max(0, Number(a.totalPendingCount || 0));
+        var failedCnt = Math.max(0, Number(a.totalFailedCount || 0));
+        var expiredCnt = Math.max(0, Number(a.totalExpiredCount || 0));
+        var totalTx = confirmedCnt + pendingCnt + failedCnt + expiredCnt;
 
         var recentHtml = state.analyticsLoading && !state.analytics
             ? '<div style="display:grid;gap:10px;padding:8px 0;"><div class="np-skeleton-line" style="width:88%;"></div><div class="np-skeleton-line" style="width:74%;"></div><div class="np-skeleton-line" style="width:80%;"></div></div>'
@@ -560,7 +564,7 @@
             + '<div class="np-card np-kpi-card"><span class="np-kpi-icon is-violet">' + ICONS.calendar + '</span><div class="np-kpi-body"><div class="np-kpi-label">Ventas del día</div><div class="np-kpi-value">' + escHtml(formatMxnFromCents(a.todayCents)) + '</div><div class="np-kpi-meta is-up">' + escHtml(a.todayCount) + ' pagos confirmados hoy</div></div></div>'
             + '<div class="np-card np-kpi-card"><span class="np-kpi-icon is-mint">' + ICONS.calendarCheck + '</span><div class="np-kpi-body"><div class="np-kpi-label">Ventas de la semana</div><div class="np-kpi-value">' + escHtml(formatMxnFromCents(a.weekCents)) + '</div><div class="np-kpi-meta is-up">' + escHtml(a.weekCount) + ' pagos últimos 7 días</div></div></div>'
             + '<div class="np-card np-kpi-card"><span class="np-kpi-icon is-amber">' + ICONS.chartBar + '</span><div class="np-kpi-body"><div class="np-kpi-label">Ventas del mes</div><div class="np-kpi-value">' + escHtml(formatMxnFromCents(a.monthCents)) + '</div><div class="np-kpi-meta is-up">' + escHtml(a.monthCount) + ' pagos últimos 30 días</div></div></div>'
-            + '<div class="np-card np-kpi-card"><span class="np-kpi-icon is-mint">' + ICONS.wallet + '</span><div class="np-kpi-body"><div class="np-kpi-label">Total transacciones</div><div class="np-kpi-value">' + escHtml(totalTx) + '</div><div class="np-kpi-meta">' + escHtml(a.totalConfirmedCount) + ' confirmados · ' + escHtml(a.totalPendingCount) + ' pendientes · ' + escHtml((a.totalFailedCount || 0) + (a.totalExpiredCount || 0)) + ' fallidos/exp.</div></div></div>'
+            + '<div class="np-card np-kpi-card"><span class="np-kpi-icon is-mint">' + ICONS.wallet + '</span><div class="np-kpi-body"><div class="np-kpi-label">Total transacciones</div><div class="np-kpi-value">' + escHtml(totalTx) + '</div><div class="np-kpi-meta">' + escHtml(confirmedCnt) + ' confirmados · ' + escHtml(pendingCnt) + ' pendientes · ' + escHtml(failedCnt + expiredCnt) + ' fallidos/exp.</div></div></div>'
             + '</div>'
             + '<div class="np-two-col">'
             + '<div class="np-card">'

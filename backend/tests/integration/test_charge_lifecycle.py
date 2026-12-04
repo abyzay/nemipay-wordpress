@@ -141,7 +141,7 @@ def test_full_checkout_payment_flow_to_wp_callback_and_analytics(aws_env) -> Non
     assert cb_json["amountCents"] == 19900
     assert cb_json["wcOrderId"] == "5001"
 
-    # 6. Analytics summary reflects the confirmed sale
+    # 6. Analytics summary reflects the confirmed sale without stale pending count
     summary_resp = analytics.dispatch(
         make_apigw_event("GET", "/v1/tenants/me/analytics/summary", tenant_id=tenant.tenant_id),
         aws_env,
@@ -151,6 +151,9 @@ def test_full_checkout_payment_flow_to_wp_callback_and_analytics(aws_env) -> Non
     assert summary["todayCount"] == 1
     assert summary["todayCents"] == 19900
     assert summary["totalConfirmedCount"] == 1
+    assert summary["totalPendingCount"] == 0
+    assert summary["totalFailedCount"] == 0
+    assert summary["totalExpiredCount"] == 0
 
 
 @respx.mock

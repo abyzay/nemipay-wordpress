@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from models.api import AnalyticsSummaryDto, DailySeriesPointDto
-from models.common import utc_now
+from models.common import ChargeStatus, utc_now
 from repositories.dynamodb_repo import DynamoDBRepository
 from services.charge_service import to_charge_dto
 
@@ -30,24 +30,13 @@ class AnalyticsService:
         week_count = 0
         month_cents = 0
         month_count = 0
-        total_confirmed = 0
-        total_pending = 0
-        total_failed = 0
-        total_expired = 0
 
         for day_str, row in by_day.items():
-            cc = int(row.get("confirmed_count", 0))
-            cm = int(row.get("confirmed_cents", 0))
-            pc = int(row.get("pending_count", 0))
-            fc = int(row.get("failed_count", 0))
-            ec = int(row.get("expired_count", 0))
+            cc = max(0, int(row.get("confirmed_count", 0)))
+            cm = max(0, int(row.get("confirmed_cents", 0)))
 
             month_cents += cm
             month_count += cc
-            total_confirmed += cc
-            total_pending += pc
-            total_failed += fc
-            total_expired += ec
 
             if day_str >= week_start:
                 week_cents += cm
@@ -56,6 +45,30 @@ class AnalyticsService:
                 today_cents = cm
                 today_count = cc
 
+        # Exact live 30-day counts from GSI3 so transitions (e.g. pending -> expired/confirmed) never double-count
+        total_confirmed = self._repo.count_charges_by_status(
+            tenant_id, ChargeStatus.CONFIRMED, start_30, today_str
+        )
+        total_pending = self._repo.count_charges_by_status(
+            tenant_id, ChargeStatus.AWAITING_PAYMENT, start_30, today_str
+        ) + self._repo.count_charges_by_status(
+            tenant_id, ChargeStatus.CREATING, start_30, today_str
+        )
+        total_expired = self._repo.count_charges_by_status(
+            tenant_id, ChargeStatus.EXPIRED, start_30, today_str
+        )
+        total_failed = (
+            self._repo.count_charges_by_status(
+                tenant_id, ChargeStatus.FAILED, start_30, today_str
+            )
+            + self._repo.count_charges_by_status(
+                tenant_id, ChargeStatus.CANCELLED, start_30, today_str
+            )
+            + self._repo.count_charges_by_status(
+                tenant_id, ChargeStatus.UNDER_REVIEW, start_30, today_str
+            )
+        )
+
         series: list[DailySeriesPointDto] = []
         for offset in range(days - 1, -1, -1):
             d_str = (today - timedelta(days=offset)).isoformat()
@@ -63,11 +76,11 @@ class AnalyticsService:
             series.append(
                 DailySeriesPointDto(
                     date=d_str,
-                    confirmedCount=int(row.get("confirmed_count", 0)),
-                    confirmedCents=int(row.get("confirmed_cents", 0)),
-                    pendingCount=int(row.get("pending_count", 0)),
-                    failedCount=int(row.get("failed_count", 0)),
-                    expiredCount=int(row.get("expired_count", 0)),
+                    confirmedCount=max(0, int(row.get("confirmed_count", 0))),
+                    confirmedCents=max(0, int(row.get("confirmed_cents", 0))),
+                    pendingCount=max(0, int(row.get("pending_count", 0))),
+                    failedCount=max(0, int(row.get("failed_count", 0))),
+                    expiredCount=max(0, int(row.get("expired_count", 0))),
                 )
             )
 
