@@ -224,7 +224,7 @@ export class ApiStack extends cdk.Stack {
     this.authorizerFn = createPythonLambda('AuthorizerFn', {
       functionName: `nemipay-authorizer-${envName}`,
       handler: 'handlers.authorizer.handler',
-      memorySize: 256,
+      memorySize: 512,
       timeoutSeconds: 10,
       serviceName: 'nemipay-authorizer',
     });

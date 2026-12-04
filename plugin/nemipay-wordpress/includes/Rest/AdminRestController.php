@@ -134,7 +134,7 @@ final class AdminRestController
                 'storeName' => $storeName,
                 'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
                 'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
-                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1',
+                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.2',
             ];
 
             $res = $this->awsClient->register_tenant($payload);
@@ -159,6 +159,7 @@ final class AdminRestController
                 'onboarding_step' => max(2, (int) ($settings['onboarding_step'] ?? 1)),
             ]);
             $this->invalidate_tenant_status_cache();
+            $this->invalidate_analytics_cache();
 
             $this->logger->info('Tenant registered in NemiPay AWS backend', [
                 'tenant_id' => $tenantId,
@@ -309,6 +310,7 @@ final class AdminRestController
             $res = $this->awsClient->register_bank_account($payload);
             $this->options->update_settings(['bank_account_mode' => 'REGISTERED_BANK_ACCOUNT']);
             $this->invalidate_tenant_status_cache();
+            $this->invalidate_analytics_cache();
 
             return new \WP_REST_Response($res, 201);
         } catch (\Throwable $e) {
@@ -323,6 +325,7 @@ final class AdminRestController
             $res = $this->awsClient->get_current_bank_account($sync);
             if ($sync) {
                 $this->invalidate_tenant_status_cache();
+            $this->invalidate_analytics_cache();
             }
             return new \WP_REST_Response($res, 200);
         } catch (\Throwable $e) {
@@ -425,6 +428,7 @@ final class AdminRestController
                 $this->options->update_settings(['webhook_url' => (string) $res['webhookUrl']]);
             }
             $this->invalidate_tenant_status_cache();
+            $this->invalidate_analytics_cache();
 
             return new \WP_REST_Response(
                 [
@@ -446,9 +450,19 @@ final class AdminRestController
     {
         try {
             $days = max(1, min(90, (int) ($request->get_param('days') ?: 14)));
+            $refresh = (string) $request->get_param('refresh') === '1';
+            if (!$refresh) {
+                $cached = self::get_cached_analytics_snapshot($this->options, $days);
+                if ($cached !== null) {
+                    return new \WP_REST_Response($cached, 200);
+                }
+            }
             $summary = $this->awsClient->get_analytics_summary($days);
             if (!empty($summary['recentCharges']) && is_array($summary['recentCharges'])) {
                 $summary['recentCharges'] = $this->enrich_charge_items($summary['recentCharges']);
+            }
+            if (function_exists('set_transient')) {
+                set_transient(self::get_analytics_cache_key($this->options, $days), $summary, 45);
             }
             return new \WP_REST_Response($summary, 200);
         } catch (\Throwable $e) {
@@ -489,6 +503,7 @@ final class AdminRestController
                 $order = $orderId > 0 ? wc_get_order($orderId) : false;
                 if ($order instanceof \WC_Order && !$order->is_paid()) {
                     Plugin::instance()->payment_service()->apply_verified_payment_confirmation($order, $charge, 'ADMIN_SYNC');
+                    $this->invalidate_analytics_cache();
                 }
             }
 
@@ -503,6 +518,7 @@ final class AdminRestController
         try {
             $chargeId = sanitize_text_field((string) $request->get_param('charge_id'));
             $charge = $this->awsClient->cancel_charge($chargeId);
+            $this->invalidate_analytics_cache();
             return new \WP_REST_Response($this->enrich_charge_item($charge), 200);
         } catch (\Throwable $e) {
             return $this->error_response($e);
@@ -626,10 +642,52 @@ final class AdminRestController
     }
 
     /**
+     * Build immediate bootstrap payload from local WordPress options & cached transients (0 HTTP calls).
+     *
+     * @return array<string, mixed>
+     */
+    public static function build_local_bootstrap(OptionsRepository $options): array
+    {
+        $connected = $options->is_connected();
+        $settings = self::sanitize_settings_data($options->get_settings());
+        $wcContext = self::build_woocommerce_context();
+        $status = null;
+
+        if ($connected && function_exists('get_transient')) {
+            $cached = get_transient(self::get_status_cache_key_for($options));
+            if (is_array($cached)) {
+                $status = $cached;
+            }
+        }
+
+        return [
+            'connected' => $connected,
+            'settings' => $settings,
+            'woocommerce' => $wcContext,
+            'status' => $status,
+            'statusError' => null,
+            'statusCached' => $status !== null,
+            'wizard' => self::build_wizard_steps_data($connected, $settings, $status, $wcContext),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public static function get_cached_analytics_snapshot(OptionsRepository $options, int $days = 14): ?array
+    {
+        if (!$options->is_connected() || !function_exists('get_transient')) {
+            return null;
+        }
+        $cached = get_transient(self::get_analytics_cache_key($options, $days));
+        return is_array($cached) ? $cached : null;
+    }
+
+    /**
      * @param array<string, mixed> $settings
      * @return array<string, mixed>
      */
-    private function sanitize_settings_for_client(array $settings): array
+    private static function sanitize_settings_data(array $settings): array
     {
         return [
             'apiBaseUrl' => (string) ($settings['api_base_url'] ?? ''),
@@ -645,11 +703,20 @@ final class AdminRestController
     }
 
     /**
+     * @param array<string, mixed> $settings
      * @return array<string, mixed>
      */
-    private function get_woocommerce_context(): array
+    private function sanitize_settings_for_client(array $settings): array
     {
-        $gw = get_option('woocommerce_nemipay_codi_settings', []);
+        return self::sanitize_settings_data($settings);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function build_woocommerce_context(): array
+    {
+        $gw = function_exists('get_option') ? get_option('woocommerce_nemipay_codi_settings', []) : [];
         if (!is_array($gw)) {
             $gw = [];
         }
@@ -669,7 +736,7 @@ final class AdminRestController
             'hposEnabled' => $hposEnabled,
             'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
             'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
-            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1',
+            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.2',
             'siteUrl' => $siteUrl,
             'storeName' => function_exists('get_bloginfo') ? (string) get_bloginfo('name') : '',
             'isHttps' => function_exists('is_ssl') ? is_ssl() : str_starts_with($siteUrl, 'https://'),
@@ -678,12 +745,20 @@ final class AdminRestController
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    private function get_woocommerce_context(): array
+    {
+        return self::build_woocommerce_context();
+    }
+
+    /**
      * @param array<string, mixed> $settings
      * @param array<string, mixed>|null $status
      * @param array<string, mixed> $wcContext
      * @return array<int, array<string, mixed>>
      */
-    private function build_wizard_steps(bool $connected, array $settings, ?array $status, array $wcContext): array
+    private static function build_wizard_steps_data(bool $connected, array $settings, ?array $status, array $wcContext): array
     {
         $step1Done = $wcContext['wcVersion'] !== '' && $wcContext['currency'] === 'MXN';
         $step2Done = $connected;
@@ -745,6 +820,17 @@ final class AdminRestController
     }
 
     /**
+     * @param array<string, mixed> $settings
+     * @param array<string, mixed>|null $status
+     * @param array<string, mixed> $wcContext
+     * @return array<int, array<string, mixed>>
+     */
+    private function build_wizard_steps(bool $connected, array $settings, ?array $status, array $wcContext): array
+    {
+        return self::build_wizard_steps_data($connected, $settings, $status, $wcContext);
+    }
+
+    /**
      * @param array<int, array<string, mixed>> $items
      * @return array<int, array<string, mixed>>
      */
@@ -792,10 +878,35 @@ final class AdminRestController
         return $item;
     }
 
+    private static function get_tenant_hash(OptionsRepository $options): string
+    {
+        $tenantId = $options->get_tenant_id();
+        return substr(hash('sha256', $tenantId !== '' ? $tenantId : 'default'), 0, 16);
+    }
+
+    private static function get_status_cache_key_for(OptionsRepository $options): string
+    {
+        return 'nemipay_st_' . self::get_tenant_hash($options);
+    }
+
+    private static function get_analytics_cache_key(OptionsRepository $options, int $days): string
+    {
+        return 'nemipay_an_' . self::get_tenant_hash($options) . '_' . $days;
+    }
+
     private function get_status_cache_key(): string
     {
-        $tenantId = $this->options->get_tenant_id();
-        return 'nemipay_st_' . substr(hash('sha256', $tenantId !== '' ? $tenantId : 'default'), 0, 16);
+        return self::get_status_cache_key_for($this->options);
+    }
+
+    private function invalidate_analytics_cache(): void
+    {
+        if (!function_exists('delete_transient')) {
+            return;
+        }
+        foreach ([7, 14, 30] as $d) {
+            delete_transient(self::get_analytics_cache_key($this->options, $d));
+        }
     }
 
     /**

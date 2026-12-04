@@ -460,3 +460,24 @@ def test_registration_ip_rate_limit(aws_env) -> None:
     )
     assert limited["statusCode"] == 429
     assert json.loads(limited["body"])["error"]["code"] == "RATE_LIMITED"
+
+
+def test_lightweight_authorizer_container_authenticates_without_app_container(aws_env) -> None:
+    tenant = register_sample_tenant(aws_env, "https://tienda-auth-lite.mx", "Tienda Lite", "pey_lite_key")
+    auth_container = authorizer.AuthorizerContainer(
+        repo=aws_env.repo,
+        secrets_repo=aws_env.secrets_repo,
+    )
+    signed_event = make_signed_apigw_event(
+        "GET",
+        "/v1/tenants/me/status",
+        tenant_id=tenant.tenant_id,
+        client_secret=tenant.client_secret,
+    )
+    policy = authorizer.authorize_event(signed_event, auth_container)
+    assert policy["policyDocument"]["Statement"][0]["Effect"] == "Allow"
+    assert policy["context"]["tenantId"] == tenant.tenant_id
+
+    built = authorizer.get_authorizer_container()
+    assert isinstance(built, authorizer.AuthorizerContainer)
+    authorizer.reset_authorizer_container()

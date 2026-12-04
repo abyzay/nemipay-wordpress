@@ -51,4 +51,25 @@ final class AdminRestControllerTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         OptionsRepository::validate_api_base_url('http://169.254.169.254/latest/meta-data');
     }
+
+    public function test_build_local_bootstrap_returns_zero_http_hydration_payload(): void
+    {
+        $vault = new SecretVault('unit-test-key');
+        $options = new OptionsRepository($vault);
+        $options->update_settings([
+            'tenant_id' => '01TESTTENANT123',
+            'api_base_url' => 'https://api.nemipay.test',
+        ]);
+        $options->save_secrets([
+            'client_secret' => 'npcs_test_secret',
+            'callback_secret' => 'npcb_test_secret',
+        ]);
+
+        $bootstrap = AdminRestController::build_local_bootstrap($options);
+        $this->assertTrue($bootstrap['connected']);
+        $this->assertSame('01TESTTENANT123', $bootstrap['settings']['tenantId']);
+        $this->assertIsArray($bootstrap['woocommerce']);
+        $this->assertIsArray($bootstrap['wizard']);
+        $this->assertCount(6, $bootstrap['wizard']);
+    }
 }

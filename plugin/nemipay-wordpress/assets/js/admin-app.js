@@ -10,8 +10,10 @@
     var state = {
         tab: cfg.initialTab || 'overview',
         bootstrap: null,
+        refreshingBootstrap: false,
         analyticsDays: 14,
         analytics: null,
+        analyticsLoading: false,
         charges: {
             items: [],
             nextCursor: null,
@@ -20,6 +22,7 @@
         },
         selectedCharge: null,
         diagnostics: null,
+        diagnosticsLoading: false,
         wizardStep: 1,
         toast: null,
         busy: false,
@@ -246,28 +249,76 @@
         showToast('Copiado al portapapeles.', 'success');
     }
 
-    function loadBootstrap() {
+    function syncWizardStepFromBootstrap(data) {
+        if (data && data.settings && data.settings.onboardingStep) {
+            var incomplete = (data.wizard || []).find(function (step) {
+                return !step.completed;
+            });
+            state.wizardStep = incomplete ? incomplete.id : 6;
+        }
+    }
+
+    function loadActiveTabData() {
+        if (!state.bootstrap) {
+            return Promise.resolve();
+        }
+        if (state.tab === 'overview' && state.bootstrap.connected) {
+            return loadAnalytics().then(render);
+        }
+        if (state.tab === 'transactions' && state.bootstrap.connected) {
+            return loadCharges(false).then(render);
+        }
+        if (state.tab === 'tools') {
+            return loadDiagnostics().then(render);
+        }
+        return Promise.resolve();
+    }
+
+    function loadBootstrap(options) {
+        var opts = options || {};
+        var skipTabLoad = Boolean(opts.skipTabLoad);
+        state.refreshingBootstrap = true;
+
         return apiRequest('/bootstrap').then(function (data) {
             state.bootstrap = data;
-            if (data && data.settings && data.settings.onboardingStep) {
-                var incomplete = (data.wizard || []).find(function (step) {
-                    return !step.completed;
-                });
-                state.wizardStep = incomplete ? incomplete.id : 6;
-            }
+            state.refreshingBootstrap = false;
+            syncWizardStepFromBootstrap(data);
             render();
-            if (state.tab === 'overview' && data.connected) {
-                return loadAnalytics().then(render);
-            }
-            if (state.tab === 'transactions' && data.connected) {
-                return loadCharges(false).then(render);
-            }
-            if (state.tab === 'tools') {
-                return loadDiagnostics().then(render);
+            if (!skipTabLoad) {
+                return loadActiveTabData();
             }
         }).catch(function (err) {
-            root.innerHTML = '<div class="np-content"><div class="np-banner is-danger"><div class="np-banner-text"><strong>Error cargando NemiPay</strong><span>' + escHtml(err.message) + '</span></div></div></div>';
+            state.refreshingBootstrap = false;
+            if (!state.bootstrap) {
+                root.innerHTML = '<div class="np-content"><div class="np-banner is-danger"><div class="np-banner-text"><strong>Error cargando NemiPay</strong><span>' + escHtml(err.message) + '</span></div></div></div>';
+            } else {
+                render();
+                showToast(err.message, 'error');
+            }
         });
+    }
+
+    function initApp() {
+        if (cfg.initialBootstrap) {
+            state.bootstrap = cfg.initialBootstrap;
+            if (cfg.initialAnalytics) {
+                state.analytics = cfg.initialAnalytics;
+            }
+            syncWizardStepFromBootstrap(state.bootstrap);
+            state.refreshingBootstrap = Boolean(state.bootstrap.connected && !state.bootstrap.status);
+            render();
+
+            if (state.bootstrap.connected) {
+                Promise.all([
+                    loadBootstrap({ skipTabLoad: true }),
+                    loadActiveTabData(),
+                ]);
+            } else if (state.tab === 'tools') {
+                loadDiagnostics().then(render);
+            }
+            return;
+        }
+        loadBootstrap();
     }
 
     function loadAnalytics() {
@@ -275,10 +326,13 @@
             state.analytics = null;
             return Promise.resolve();
         }
+        state.analyticsLoading = true;
         return apiRequest('/analytics?days=' + encodeURIComponent(state.analyticsDays)).then(function (data) {
             state.analytics = data;
         }).catch(function (err) {
             showToast(err.message, 'error');
+        }).finally(function () {
+            state.analyticsLoading = false;
         });
     }
 
@@ -311,15 +365,19 @@
     }
 
     function loadDiagnostics() {
+        state.diagnosticsLoading = true;
         return apiRequest('/diagnostics').then(function (data) {
             state.diagnostics = data;
         }).catch(function (err) {
             showToast(err.message, 'error');
+        }).finally(function () {
+            state.diagnosticsLoading = false;
         });
     }
 
     function switchTab(tab) {
         state.tab = tab;
+        render();
         if (tab === 'overview' && state.bootstrap && state.bootstrap.connected) {
             loadAnalytics().then(render);
             return;
@@ -332,7 +390,6 @@
             loadDiagnostics().then(render);
             return;
         }
-        render();
     }
 
     function buildSmoothPath(coords) {
@@ -458,7 +515,7 @@
 
         var st = b.status || {};
         var bannerHtml = '';
-        if (!st.readyForPayments || !b.woocommerce.gatewayEnabled) {
+        if (b.status && (!st.readyForPayments || !b.woocommerce.gatewayEnabled)) {
             bannerHtml = '<div class="np-banner is-info">'
                 + '<div class="np-banner-text">'
                 + '<strong>Configuración pendiente para cobrar en WooCommerce</strong>'
@@ -477,7 +534,9 @@
         };
         var totalTx = Number(a.totalConfirmedCount || 0) + Number(a.totalPendingCount || 0) + Number(a.totalFailedCount || 0) + Number(a.totalExpiredCount || 0);
 
-        var recentHtml = '<div class="np-empty">Aún no hay cobros CoDi registrados.</div>';
+        var recentHtml = state.analyticsLoading && !state.analytics
+            ? '<div style="display:grid;gap:10px;padding:8px 0;"><div class="np-skeleton-line" style="width:88%;"></div><div class="np-skeleton-line" style="width:74%;"></div><div class="np-skeleton-line" style="width:80%;"></div></div>'
+            : '<div class="np-empty">Aún no hay cobros CoDi registrados.</div>';
         if (Array.isArray(a.recentCharges) && a.recentCharges.length > 0) {
             recentHtml = '<div class="np-activity-list">' + a.recentCharges.slice(0, 6).map(function (c) {
                 return '<div class="np-activity-item">'
@@ -788,10 +847,16 @@
         }
         var b = state.bootstrap;
         var st = b.status || {};
-        var pillDotClass = !b.connected ? 'is-err' : (st.readyForPayments && b.woocommerce.gatewayEnabled ? '' : 'is-warn');
+        var pillDotClass = !b.connected
+            ? 'is-err'
+            : (!b.status && state.refreshingBootstrap
+                ? 'is-syncing'
+                : (st.readyForPayments && b.woocommerce.gatewayEnabled ? '' : 'is-warn'));
         var pillLabel = !b.connected
             ? 'Sin conectar a AWS'
-            : (st.readyForPayments && b.woocommerce.gatewayEnabled ? 'CoDi Activo y Listo' : 'Configuración incompleta');
+            : (!b.status && state.refreshingBootstrap
+                ? 'Sincronizando con AWS...'
+                : (st.readyForPayments && b.woocommerce.gatewayEnabled ? 'CoDi Activo y Listo' : 'Configuración incompleta'));
 
         var navItems = [
             { id: 'overview', label: 'Resumen', icon: ICONS.overview },
@@ -1176,5 +1241,5 @@
         }
     }
 
-    loadBootstrap();
+    initApp();
 })();

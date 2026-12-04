@@ -119,6 +119,8 @@ final class AdminMenu
                 'pluginVersion' => NEMIPAY_WC_VERSION,
                 'testClabe' => '012180015826225713',
                 'testLegalName' => 'Ramón Orraca Lascurain',
+                'initialBootstrap' => \NemiPay\WooCommerce\Rest\AdminRestController::build_local_bootstrap($this->options),
+                'initialAnalytics' => \NemiPay\WooCommerce\Rest\AdminRestController::get_cached_analytics_snapshot($this->options, 14),
             ]
         );
     }

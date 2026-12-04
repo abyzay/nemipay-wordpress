@@ -1151,3 +1151,26 @@
     color: var(--np-muted);
     font-size: 13.5px;
 }
+
+.np-pill-dot.is-syncing {
+    background: #8B2CFF;
+    animation: np-pulse-sync 1.2s ease-in-out infinite;
+}
+
+@keyframes np-pulse-sync {
+    0%, 100% { opacity: 0.35; transform: scale(0.9); }
+    50% { opacity: 1; transform: scale(1.1); }
+}
+
+.np-skeleton-line {
+    height: 12px;
+    border-radius: 6px;
+    background: linear-gradient(90deg, #F1ECFA 25%, #E7DDF9 50%, #F1ECFA 75%);
+    background-size: 200% 100%;
+    animation: np-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes np-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}

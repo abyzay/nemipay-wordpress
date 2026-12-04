@@ -190,7 +190,7 @@ final class AwsApiClient
         $headers = [
             'Accept' => 'application/json',
             'Content-Type' => 'application/json',
-            'User-Agent' => 'NemiPay-WooCommerce/' . (defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.1'),
+            'User-Agent' => 'NemiPay-WooCommerce/' . (defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.2'),
         ];
 
         if ($authenticated) {

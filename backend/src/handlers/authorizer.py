@@ -2,16 +2,60 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
 from aws_lambda_powertools import Logger
 
-from handlers.container import AppContainer, get_container
+from config import Settings
+from repositories.dynamodb_repo import DynamoDBRepository
+from repositories.secrets_repo import SecretsRepository
 from security.crypto_utils import is_valid_tenant_id
 from security.hmac_auth import HEADER_TENANT_ID, HmacAuthError, verify_hmac_request
 
 logger = Logger(service="nemipay-authorizer")
+
+
+@dataclass
+class AuthorizerContainer:
+    """Minimal dependency container for AuthorizerFn (avoids importing HTTP/service layers)."""
+
+    repo: DynamoDBRepository
+    secrets_repo: SecretsRepository
+
+    @classmethod
+    def build(cls, settings: Settings | None = None) -> AuthorizerContainer:
+        cfg = settings or Settings.from_env()
+        return cls(
+            repo=DynamoDBRepository(
+                table_name=cfg.dynamodb_table_name,
+                region_name=cfg.aws_region,
+                endpoint_url=cfg.dynamodb_endpoint_url,
+            ),
+            secrets_repo=SecretsRepository(
+                env=cfg.env,
+                region_name=cfg.aws_region,
+                kms_key_id=cfg.kms_key_id,
+                endpoint_url=cfg.secrets_endpoint_url,
+                cache_ttl_seconds=cfg.secret_cache_ttl_seconds,
+            ),
+        )
+
+
+_AUTH_CONTAINER: AuthorizerContainer | None = None
+
+
+def get_authorizer_container() -> AuthorizerContainer:
+    global _AUTH_CONTAINER
+    if _AUTH_CONTAINER is None:
+        _AUTH_CONTAINER = AuthorizerContainer.build()
+    return _AUTH_CONTAINER
+
+
+def reset_authorizer_container() -> None:
+    global _AUTH_CONTAINER
+    _AUTH_CONTAINER = None
 
 
 def _build_policy(
@@ -56,7 +100,7 @@ def _extract_path_with_query(event: dict[str, Any]) -> str:
     return path
 
 
-def authorize_event(event: dict[str, Any], container: AppContainer, now_epoch: int | None = None) -> dict[str, Any]:
+def authorize_event(event: dict[str, Any], container: Any, now_epoch: int | None = None) -> dict[str, Any]:
     method_arn = str(event.get("methodArn") or "*")
     headers = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items() if v is not None}
     tenant_id = headers.get(HEADER_TENANT_ID, "").strip()
@@ -118,4 +162,4 @@ def authorize_event(event: dict[str, Any], container: AppContainer, now_epoch: i
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    return authorize_event(event, get_container())
+    return authorize_event(event, get_authorizer_container())
