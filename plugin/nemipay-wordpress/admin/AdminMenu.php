@@ -81,18 +81,23 @@ final class AdminMenu
             return;
         }
 
+        $cssPath = NEMIPAY_WC_DIR . 'assets/css/admin-app.css';
+        $jsPath = NEMIPAY_WC_DIR . 'assets/js/admin-app.js';
+        $cssVersion = file_exists($cssPath) ? NEMIPAY_WC_VERSION . '.' . (string) filemtime($cssPath) : NEMIPAY_WC_VERSION;
+        $jsVersion = file_exists($jsPath) ? NEMIPAY_WC_VERSION . '.' . (string) filemtime($jsPath) : NEMIPAY_WC_VERSION;
+
         wp_enqueue_style(
             'nemipay-admin-app',
             NEMIPAY_WC_URL . 'assets/css/admin-app.css',
             [],
-            NEMIPAY_WC_VERSION
+            $cssVersion
         );
 
         wp_enqueue_script(
             'nemipay-admin-app',
             NEMIPAY_WC_URL . 'assets/js/admin-app.js',
             [],
-            NEMIPAY_WC_VERSION,
+            $jsVersion,
             true
         );
 
