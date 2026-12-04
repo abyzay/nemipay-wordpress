@@ -1,5 +1,7 @@
 # NemiPay para WooCommerce
 
+![NemiPay para WooCommerce — Cobros CoDi QR al instante](./assets/images/readme-hero.jpg)
+
 **NemiPay para WooCommerce** (`nemipay-wordpress`) es un plugin para **WordPress y WooCommerce** que permite a cualquier tienda en línea en México aceptar pagos con **CoDi (Cobro Digital de Banxico)** mediante códigos QR al instante, sin pagar comisiones de pasarelas de tarjetas y recibiendo el dinero directo en su cuenta bancaria.
 
 > Este proyecto participa en el **[Hackatón México](https://hackatonmexico.com/)** integrando la API de **[Pey](https://pey.build)** (`https://api.pey.mx`) para cobros digitales con **CoDi**.
