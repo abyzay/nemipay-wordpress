@@ -46,7 +46,8 @@ def _build_pinned_client(timeout_seconds: float) -> httpx.Client:
     transport = httpx.HTTPTransport(
         limits=httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=30.0),
     )
-    transport._pool._network_backend = _PinnedDnsBackend()
+    if isinstance(transport._pool, httpcore.ConnectionPool):
+        transport._pool._network_backend = _PinnedDnsBackend()
     return httpx.Client(
         timeout=timeout_seconds,
         follow_redirects=False,
