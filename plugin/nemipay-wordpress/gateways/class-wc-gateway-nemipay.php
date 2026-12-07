@@ -178,11 +178,12 @@ final class WC_Gateway_NemiPay extends \WC_Payment_Gateway
             [
                 'orderId' => $order->get_id(),
                 'orderNumber' => (string) $order->get_order_number(),
+                'orderKey' => $orderKey,
                 'statusUrl' => esc_url_raw(
-                    rest_url('nemipay/v1/orders/' . $order->get_id() . '/status') . '?key=' . rawurlencode($orderKey)
+                    rest_url('nemipay/v1/orders/' . $order->get_id() . '/status')
                 ),
                 'regenerateUrl' => esc_url_raw(
-                    rest_url('nemipay/v1/orders/' . $order->get_id() . '/regenerate-qr') . '?key=' . rawurlencode($orderKey)
+                    rest_url('nemipay/v1/orders/' . $order->get_id() . '/regenerate-qr')
                 ),
                 'nonce' => wp_create_nonce('wp_rest'),
                 'expiresAt' => (string) ($charge['expiresAt'] ?? ''),

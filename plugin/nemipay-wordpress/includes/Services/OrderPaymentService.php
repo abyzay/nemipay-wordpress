@@ -372,30 +372,99 @@ final class OrderPaymentService
         ];
     }
 
-    private function acquire_order_lock(int $orderId): bool
+    public static function acquire_atomic_lock(string $lockKey, int $ttlSeconds = 15, string $group = 'nemipay_locks'): bool
     {
-        $lockKey = 'nemipay_lock_ord_' . $orderId;
+        $ttl = max(1, $ttlSeconds);
         if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache() && function_exists('wp_cache_add')) {
-            return (bool) wp_cache_add($lockKey, '1', 'nemipay_locks', 15);
+            return (bool) wp_cache_add($lockKey, '1', $group, $ttl);
         }
+
+        if (isset($GLOBALS['wpdb']) && $GLOBALS['wpdb'] instanceof \wpdb) {
+            $wpdb = $GLOBALS['wpdb'];
+            $now = time();
+            $optionName = '_transient_' . $lockKey;
+            $timeoutName = '_transient_timeout_' . $lockKey;
+
+            // Remove expired lock rows before atomic INSERT IGNORE
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $existingTimeout = $wpdb->get_var(
+                $wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $timeoutName)
+            );
+            if ($existingTimeout !== null && (int) $existingTimeout < $now) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name IN (%s, %s)",
+                        $optionName,
+                        $timeoutName
+                    )
+                );
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $inserted = $wpdb->query(
+                $wpdb->prepare(
+                    "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                    $optionName,
+                    '1'
+                )
+            );
+            if ((int) $inserted !== 1) {
+                return false;
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->query(
+                $wpdb->prepare(
+                    "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)",
+                    $timeoutName,
+                    (string) ($now + $ttl)
+                )
+            );
+            return true;
+        }
+
         if (function_exists('get_transient') && function_exists('set_transient')) {
             if (get_transient($lockKey) !== false) {
                 return false;
             }
-            return set_transient($lockKey, '1', 15);
+            return set_transient($lockKey, '1', $ttl);
         }
         return true;
     }
 
-    private function release_order_lock(int $orderId): void
+    public static function release_atomic_lock(string $lockKey, string $group = 'nemipay_locks'): void
     {
-        $lockKey = 'nemipay_lock_ord_' . $orderId;
         if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache() && function_exists('wp_cache_delete')) {
-            wp_cache_delete($lockKey, 'nemipay_locks');
+            wp_cache_delete($lockKey, $group);
+            return;
+        }
+        if (isset($GLOBALS['wpdb']) && $GLOBALS['wpdb'] instanceof \wpdb) {
+            $wpdb = $GLOBALS['wpdb'];
+            $optionName = '_transient_' . $lockKey;
+            $timeoutName = '_transient_timeout_' . $lockKey;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->query(
+                $wpdb->prepare(
+                    "DELETE FROM {$wpdb->options} WHERE option_name IN (%s, %s)",
+                    $optionName,
+                    $timeoutName
+                )
+            );
             return;
         }
         if (function_exists('delete_transient')) {
             delete_transient($lockKey);
         }
+    }
+
+    private function acquire_order_lock(int $orderId): bool
+    {
+        return self::acquire_atomic_lock('nemipay_lock_ord_' . $orderId, 15, 'nemipay_locks');
+    }
+
+    private function release_order_lock(int $orderId): void
+    {
+        self::release_atomic_lock('nemipay_lock_ord_' . $orderId, 'nemipay_locks');
     }
 }

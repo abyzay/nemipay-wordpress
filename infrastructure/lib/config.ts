@@ -15,6 +15,9 @@ export interface NemiPayEnvConfig {
   maxChargeCents: number;
   defaultCheckoutTtlSeconds: number;
   registrationToken?: string;
+  registrationTokenSecretArn?: string;
+  enableWaf: boolean;
+  publicRouteReservedConcurrency?: number;
   skipBundling: boolean;
 }
 
@@ -31,6 +34,17 @@ export function resolveEnvConfig(scope: Construct): NemiPayEnvConfig {
 
   const registrationToken =
     scope.node.tryGetContext('registrationToken') ?? process.env.NEMIPAY_REGISTRATION_TOKEN;
+  const registrationTokenSecretArn =
+    scope.node.tryGetContext('registrationTokenSecretArn') ??
+    process.env.NEMIPAY_REGISTRATION_TOKEN_SECRET_ARN;
+  const enableWafCtx = scope.node.tryGetContext('enableWaf');
+  const enableWaf =
+    enableWafCtx !== undefined
+      ? String(enableWafCtx).toLowerCase() === 'true'
+      : envName !== 'dev';
+  const concurrencyCtx = scope.node.tryGetContext('publicRouteReservedConcurrency');
+  const publicRouteReservedConcurrency =
+    concurrencyCtx !== undefined ? Number(concurrencyCtx) : isProd ? 25 : undefined;
 
   return {
     envName,
@@ -43,6 +57,11 @@ export function resolveEnvConfig(scope: Construct): NemiPayEnvConfig {
     maxChargeCents: Number(scope.node.tryGetContext('maxChargeCents') ?? 1250000),
     defaultCheckoutTtlSeconds: Number(scope.node.tryGetContext('defaultCheckoutTtlSeconds') ?? 600),
     registrationToken: registrationToken ? String(registrationToken) : undefined,
+    registrationTokenSecretArn: registrationTokenSecretArn
+      ? String(registrationTokenSecretArn)
+      : undefined,
+    enableWaf,
+    publicRouteReservedConcurrency,
     skipBundling,
   };
 }

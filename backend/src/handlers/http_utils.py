@@ -36,6 +36,16 @@ def parse_json_body(event: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def normalize_route_path(event: dict[str, Any]) -> str:
+    path = str(event.get("path") or "/")
+    stage = (event.get("requestContext") or {}).get("stage")
+    if stage and path.startswith(f"/{stage}/"):
+        path = path[len(f"/{stage}") :]
+    if len(path) > 1:
+        path = path.rstrip("/")
+    return path
+
+
 def get_header(event: dict[str, Any], name: str) -> str | None:
     headers = event.get("headers") or {}
     target = name.lower()

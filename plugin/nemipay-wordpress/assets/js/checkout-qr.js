@@ -18,6 +18,7 @@
   var expiresAtMs = cfg.expiresAt ? Date.parse(cfg.expiresAt) : 0;
   var stopped = false;
   var pollTimer = null;
+  var countdownTimer = null;
   var pollInFlight = false;
   var pollStartedAt = Date.now();
   var TERMINAL_STATUSES = {
@@ -60,6 +61,15 @@
     if (pollTimer) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
+    }
+  }
+
+  function stopAllTimers() {
+    stopped = true;
+    clearPollTimer();
+    if (countdownTimer) {
+      window.clearInterval(countdownTimer);
+      countdownTimer = null;
     }
   }
 
@@ -125,6 +135,7 @@
         credentials: 'same-origin',
         headers: {
           'X-WP-Nonce': cfg.nonce,
+          'X-NemiPay-Order-Key': cfg.orderKey || '',
           Accept: 'application/json',
         },
       });
@@ -138,8 +149,7 @@
       }
 
       if (data.paid && isSafeSameOriginUrl(data.redirectUrl)) {
-        stopped = true;
-        clearPollTimer();
+        stopAllTimers();
         setStatus(cfg.i18n.confirmed, 'is-confirmed');
         window.setTimeout(function () {
           window.location.assign(data.redirectUrl);
@@ -148,8 +158,7 @@
       }
 
       if (data.status && TERMINAL_STATUSES[data.status]) {
-        stopped = true;
-        clearPollTimer();
+        stopAllTimers();
         setStatus(cfg.i18n.expired, 'is-expired');
         return;
       }
@@ -182,6 +191,7 @@
         credentials: 'same-origin',
         headers: {
           'X-WP-Nonce': cfg.nonce,
+          'X-NemiPay-Order-Key': cfg.orderKey || '',
           Accept: 'application/json',
         },
       });
@@ -190,7 +200,7 @@
       }
       var data = await res.json();
       if (data.paid && isSafeSameOriginUrl(data.redirectUrl)) {
-        stopped = true;
+        stopAllTimers();
         setStatus(cfg.i18n.confirmed, 'is-confirmed');
         window.location.assign(data.redirectUrl);
         return;
@@ -208,6 +218,9 @@
       }
       stopped = false;
       pollStartedAt = Date.now();
+      if (!countdownTimer) {
+        countdownTimer = window.setInterval(updateCountdown, 1000);
+      }
       setStatus(cfg.i18n.waiting, '');
       scheduleNextPoll();
     } catch (e) {
@@ -239,6 +252,6 @@
   });
 
   updateCountdown();
-  window.setInterval(updateCountdown, 1000);
+  countdownTimer = window.setInterval(updateCountdown, 1000);
   scheduleNextPoll();
 })();

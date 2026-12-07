@@ -186,6 +186,9 @@ $GLOBALS['nemipay_test_cap'] = true;
 if (!function_exists('current_user_can')) {
     function current_user_can(string $capability): bool
     {
+        if (isset($GLOBALS['nemipay_test_caps']) && is_array($GLOBALS['nemipay_test_caps'])) {
+            return (bool) ($GLOBALS['nemipay_test_caps'][$capability] ?? false);
+        }
         return (bool) ($GLOBALS['nemipay_test_cap'] ?? false);
     }
 }

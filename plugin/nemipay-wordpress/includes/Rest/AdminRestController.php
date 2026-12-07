@@ -6,6 +6,7 @@ namespace NemiPay\WooCommerce\Rest;
 
 use NemiPay\WooCommerce\Api\AwsApiClient;
 use NemiPay\WooCommerce\Config\OptionsRepository;
+use NemiPay\WooCommerce\Crypto\SecretVault;
 use NemiPay\WooCommerce\Plugin;
 use NemiPay\WooCommerce\Support\Logger;
 
@@ -29,30 +30,30 @@ final class AdminRestController
     public function register_routes(): void
     {
         $routes = [
-            ['/admin/bootstrap', \WP_REST_Server::READABLE, 'get_bootstrap'],
-            ['/admin/connect', \WP_REST_Server::CREATABLE, 'connect_tenant'],
-            ['/admin/pey-config', \WP_REST_Server::EDITABLE, 'update_pey_config'],
-            ['/admin/bank-account', \WP_REST_Server::CREATABLE, 'register_bank_account'],
-            ['/admin/bank-account', \WP_REST_Server::READABLE, 'get_bank_account'],
-            ['/admin/test-connection', \WP_REST_Server::CREATABLE, 'test_connection'],
-            ['/admin/gateway', \WP_REST_Server::CREATABLE, 'update_gateway_settings'],
-            ['/admin/credentials/rotate', \WP_REST_Server::CREATABLE, 'rotate_credentials'],
-            ['/admin/analytics', \WP_REST_Server::READABLE, 'get_analytics'],
-            ['/admin/charges', \WP_REST_Server::READABLE, 'list_charges'],
-            ['/admin/charges/(?P<charge_id>[A-Za-z0-9_-]+)', \WP_REST_Server::READABLE, 'get_charge'],
-            ['/admin/charges/(?P<charge_id>[A-Za-z0-9_-]+)/cancel', \WP_REST_Server::CREATABLE, 'cancel_charge'],
-            ['/admin/diagnostics', \WP_REST_Server::READABLE, 'get_diagnostics'],
-            ['/admin/logs/clear', \WP_REST_Server::CREATABLE, 'clear_logs'],
+            ['/admin/bootstrap', \WP_REST_Server::READABLE, 'get_bootstrap', 'check_admin_permission'],
+            ['/admin/connect', \WP_REST_Server::CREATABLE, 'connect_tenant', 'check_sensitive_admin_permission'],
+            ['/admin/pey-config', \WP_REST_Server::EDITABLE, 'update_pey_config', 'check_sensitive_admin_permission'],
+            ['/admin/bank-account', \WP_REST_Server::CREATABLE, 'register_bank_account', 'check_sensitive_admin_permission'],
+            ['/admin/bank-account', \WP_REST_Server::READABLE, 'get_bank_account', 'check_admin_permission'],
+            ['/admin/test-connection', \WP_REST_Server::CREATABLE, 'test_connection', 'check_admin_permission'],
+            ['/admin/gateway', \WP_REST_Server::CREATABLE, 'update_gateway_settings', 'check_sensitive_admin_permission'],
+            ['/admin/credentials/rotate', \WP_REST_Server::CREATABLE, 'rotate_credentials', 'check_sensitive_admin_permission'],
+            ['/admin/analytics', \WP_REST_Server::READABLE, 'get_analytics', 'check_admin_permission'],
+            ['/admin/charges', \WP_REST_Server::READABLE, 'list_charges', 'check_admin_permission'],
+            ['/admin/charges/(?P<charge_id>[A-Za-z0-9_-]+)', \WP_REST_Server::READABLE, 'get_charge', 'check_admin_permission'],
+            ['/admin/charges/(?P<charge_id>[A-Za-z0-9_-]+)/cancel', \WP_REST_Server::CREATABLE, 'cancel_charge', 'check_admin_permission'],
+            ['/admin/diagnostics', \WP_REST_Server::READABLE, 'get_diagnostics', 'check_admin_permission'],
+            ['/admin/logs/clear', \WP_REST_Server::CREATABLE, 'clear_logs', 'check_sensitive_admin_permission'],
         ];
 
-        foreach ($routes as [$route, $methods, $callback]) {
+        foreach ($routes as [$route, $methods, $callback, $permCallback]) {
             register_rest_route(
                 self::ROUTE_NAMESPACE,
                 $route,
                 [
                     'methods' => $methods,
                     'callback' => [$this, $callback],
-                    'permission_callback' => [$this, 'check_admin_permission'],
+                    'permission_callback' => [$this, $permCallback],
                 ]
             );
         }
@@ -71,6 +72,19 @@ final class AdminRestController
         return true;
     }
 
+    public function check_sensitive_admin_permission(\WP_REST_Request $request): bool|\WP_Error
+    {
+        if (!function_exists('current_user_can') || !current_user_can('manage_options')) {
+            return new \WP_Error(
+                'nemipay_forbidden',
+                __('Solo un administrador del sitio puede modificar credenciales o configuración crítica de NemiPay.', 'nemipay-wordpress'),
+                ['status' => 403]
+            );
+        }
+
+        return true;
+    }
+
     public function get_bootstrap(\WP_REST_Request $request): \WP_REST_Response
     {
         $connected = $this->options->is_connected();
@@ -81,13 +95,9 @@ final class AdminRestController
         if ($connected) {
             try {
                 $status = $this->get_cached_tenant_status($refresh, $refresh);
-                if (!empty($status['lastWebhookAt'])) {
-                    $this->options->update_settings([
-                        'webhook_verified_at' => (string) $status['lastWebhookAt'],
-                    ]);
-                }
             } catch (\Throwable $e) {
-                $statusError = $e->getMessage();
+                $this->logger->warning('Bootstrap tenant status refresh failed', ['error' => $e->getMessage()]);
+                $statusError = __('No se pudo actualizar el estado desde AWS en este momento.', 'nemipay-wordpress');
             }
         }
 
@@ -134,7 +144,7 @@ final class AdminRestController
                 'storeName' => $storeName,
                 'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
                 'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
-                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.3',
+                'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.1.0',
             ];
 
             $res = $this->awsClient->register_tenant($payload);
@@ -449,7 +459,7 @@ final class AdminRestController
     public function get_analytics(\WP_REST_Request $request): \WP_REST_Response
     {
         try {
-            $days = max(1, min(90, (int) ($request->get_param('days') ?: 14)));
+            $days = max(1, min(30, (int) ($request->get_param('days') ?: 14)));
             $refresh = (string) $request->get_param('refresh') === '1';
             if (!$refresh) {
                 $cached = self::get_cached_analytics_snapshot($this->options, $days);
@@ -548,6 +558,7 @@ final class AdminRestController
         }
 
         $cryptoOk = function_exists('sodium_crypto_secretbox') || function_exists('openssl_encrypt');
+        $weakKey = SecretVault::is_using_weak_key();
         $checks = [
             [
                 'id' => 'php',
@@ -582,9 +593,15 @@ final class AdminRestController
             [
                 'id' => 'crypto',
                 'label' => __('Cifrado local de credenciales', 'nemipay-wordpress'),
-                'ok' => $cryptoOk,
-                'value' => function_exists('sodium_crypto_secretbox') ? 'libsodium' : ($cryptoOk ? 'AES-256-GCM' : __('No disponible', 'nemipay-wordpress')),
-                'detail' => __('Cifrado autenticado en base de datos WordPress', 'nemipay-wordpress'),
+                'ok' => $cryptoOk && !$weakKey,
+                'value' => !$cryptoOk
+                    ? __('No disponible', 'nemipay-wordpress')
+                    : ($weakKey
+                        ? __('Salts débiles o por defecto', 'nemipay-wordpress')
+                        : (function_exists('sodium_crypto_secretbox') ? 'libsodium' : 'AES-256-GCM')),
+                'detail' => $weakKey
+                    ? __('Configura AUTH_KEY/SECURE_AUTH_KEY fuertes o NEMIPAY_ENCRYPTION_KEY en wp-config.php', 'nemipay-wordpress')
+                    : __('Cifrado autenticado en base de datos WordPress', 'nemipay-wordpress'),
             ],
             [
                 'id' => 'aws',
@@ -736,7 +753,7 @@ final class AdminRestController
             'hposEnabled' => $hposEnabled,
             'wcVersion' => defined('WC_VERSION') ? (string) WC_VERSION : '',
             'wpVersion' => (string) ($GLOBALS['wp_version'] ?? ''),
-            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.0.3',
+            'pluginVersion' => defined('NEMIPAY_WC_VERSION') ? (string) NEMIPAY_WC_VERSION : '1.1.0',
             'siteUrl' => $siteUrl,
             'storeName' => function_exists('get_bloginfo') ? (string) get_bloginfo('name') : '',
             'isHttps' => function_exists('is_ssl') ? is_ssl() : str_starts_with($siteUrl, 'https://'),
@@ -838,6 +855,33 @@ final class AdminRestController
     {
         /** @var array<int, \WC_Order|false> $orderCache */
         $orderCache = [];
+        $orderIds = [];
+        foreach ($items as $item) {
+            $oid = absint((string) ($item['wcOrderId'] ?? '0'));
+            if ($oid > 0) {
+                $orderIds[$oid] = $oid;
+            }
+        }
+
+        if ($orderIds !== [] && function_exists('wc_get_orders')) {
+            $orders = wc_get_orders([
+                'include' => array_values($orderIds),
+                'limit' => count($orderIds),
+            ]);
+            if (is_array($orders)) {
+                foreach ($orders as $order) {
+                    if ($order instanceof \WC_Order) {
+                        $orderCache[$order->get_id()] = $order;
+                    }
+                }
+            }
+            foreach ($orderIds as $oid) {
+                if (!array_key_exists($oid, $orderCache)) {
+                    $orderCache[$oid] = false;
+                }
+            }
+        }
+
         return array_map(
             function (array $item) use (&$orderCache): array {
                 return $this->enrich_charge_item($item, $orderCache);
@@ -951,10 +995,17 @@ final class AdminRestController
         if ($e instanceof \InvalidArgumentException && $status >= 500) {
             $status = 400;
         }
+        $this->logger->warning('Admin REST request failed', [
+            'status' => $status,
+            'error' => $e->getMessage(),
+        ]);
+        $publicMessage = ($status >= 500 && !($e instanceof \RuntimeException && $code >= 400 && $code < 500))
+            ? __('No se pudo completar la operación con el servicio NemiPay en este momento.', 'nemipay-wordpress')
+            : $e->getMessage();
         return new \WP_REST_Response(
             [
                 'error' => [
-                    'message' => $e->getMessage(),
+                    'message' => $publicMessage,
                 ],
             ],
             $status

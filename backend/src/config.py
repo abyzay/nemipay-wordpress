@@ -33,6 +33,7 @@ class Settings:
     api_public_base_url: str
     wp_callback_queue_url: str | None
     registration_token: str | None
+    registration_token_secret_arn: str | None
     min_charge_cents: int
     max_charge_cents: int
     default_checkout_ttl_seconds: int
@@ -60,6 +61,7 @@ class Settings:
             ).rstrip("/"),
             wp_callback_queue_url=_optional_env("WP_CALLBACK_QUEUE_URL"),
             registration_token=_optional_env("REGISTRATION_TOKEN"),
+            registration_token_secret_arn=_optional_env("REGISTRATION_TOKEN_SECRET_ARN"),
             min_charge_cents=_int_env("MIN_CHARGE_CENTS", 1),
             max_charge_cents=_int_env("MAX_CHARGE_CENTS", 1_250_000),
             default_checkout_ttl_seconds=_int_env("DEFAULT_CHECKOUT_TTL_SECONDS", 600),

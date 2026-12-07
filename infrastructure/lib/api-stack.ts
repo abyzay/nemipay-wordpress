@@ -12,6 +12,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
 import { NemiPayEnvConfig } from './config';
 
@@ -58,7 +59,7 @@ export class ApiStack extends cdk.Stack {
       queueName: `nemipay-wp-callbacks-${envName}`,
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: kmsKey,
-      visibilityTimeout: cdk.Duration.seconds(60),
+      visibilityTimeout: cdk.Duration.seconds(180),
       retentionPeriod: cdk.Duration.days(4),
       enforceSSL: true,
       deadLetterQueue: {
@@ -173,6 +174,7 @@ export class ApiStack extends cdk.Stack {
         memorySize: number;
         timeoutSeconds: number;
         serviceName: string;
+        reservedConcurrentExecutions?: number;
         extraEnv?: Record<string, string>;
       },
     ): lambda.Function => {
@@ -190,6 +192,7 @@ export class ApiStack extends cdk.Stack {
         layers: [depsLayer],
         memorySize: opts.memorySize,
         timeout: cdk.Duration.seconds(opts.timeoutSeconds),
+        reservedConcurrentExecutions: opts.reservedConcurrentExecutions,
         tracing: lambda.Tracing.ACTIVE,
         logGroup,
         environment: {
@@ -232,18 +235,33 @@ export class ApiStack extends cdk.Stack {
     this.authorizerFn.addToRolePolicy(secretsReadPolicy);
     kmsKey.grantDecrypt(this.authorizerFn);
 
+    const tenantsExtraEnv: Record<string, string> = {};
+    if (config.registrationTokenSecretArn) {
+      tenantsExtraEnv.REGISTRATION_TOKEN_SECRET_ARN = config.registrationTokenSecretArn;
+    } else if (config.registrationToken) {
+      tenantsExtraEnv.REGISTRATION_TOKEN = config.registrationToken;
+    }
+
     this.tenantsFn = createPythonLambda('TenantsFn', {
       functionName: `nemipay-tenants-${envName}`,
       handler: 'handlers.tenants.handler',
       memorySize: 512,
       timeoutSeconds: 20,
       serviceName: 'nemipay-tenants',
-      extraEnv: config.registrationToken
-        ? { REGISTRATION_TOKEN: config.registrationToken }
-        : undefined,
+      reservedConcurrentExecutions: config.publicRouteReservedConcurrency,
+      extraEnv: Object.keys(tenantsExtraEnv).length > 0 ? tenantsExtraEnv : undefined,
     });
     table.grantReadWriteData(this.tenantsFn);
     this.tenantsFn.addToRolePolicy(secretsWritePolicy);
+    if (config.registrationTokenSecretArn) {
+      this.tenantsFn.addToRolePolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: [config.registrationTokenSecretArn],
+        }),
+      );
+    }
     kmsKey.grantEncryptDecrypt(this.tenantsFn);
 
     this.chargesFn = createPythonLambda('ChargesFn', {
@@ -278,6 +296,7 @@ export class ApiStack extends cdk.Stack {
       memorySize: 512,
       timeoutSeconds: 20,
       serviceName: 'nemipay-pey-webhook',
+      reservedConcurrentExecutions: config.publicRouteReservedConcurrency,
       extraEnv: {
         WP_CALLBACK_QUEUE_URL: this.callbackQueue.queueUrl,
       },
@@ -291,7 +310,7 @@ export class ApiStack extends cdk.Stack {
       functionName: `nemipay-wp-callback-dispatcher-${envName}`,
       handler: 'handlers.wp_callback_dispatcher.handler',
       memorySize: 256,
-      timeoutSeconds: 30,
+      timeoutSeconds: 60,
       serviceName: 'nemipay-wp-callback-dispatcher',
     });
     table.grantReadWriteData(this.wpCallbackDispatcherFn);
@@ -299,7 +318,7 @@ export class ApiStack extends cdk.Stack {
     kmsKey.grantDecrypt(this.wpCallbackDispatcherFn);
     this.wpCallbackDispatcherFn.addEventSource(
       new SqsEventSource(this.callbackQueue, {
-        batchSize: 10,
+        batchSize: 5,
         reportBatchItemFailures: true,
       }),
     );
@@ -348,6 +367,16 @@ export class ApiStack extends cdk.Stack {
         metricsEnabled: true,
         throttlingRateLimit: config.throttlingRateLimit,
         throttlingBurstLimit: config.throttlingBurstLimit,
+        methodOptions: {
+          '/v1/tenants/register/POST': {
+            throttlingRateLimit: envName === 'prod' ? 5 : 2,
+            throttlingBurstLimit: envName === 'prod' ? 10 : 5,
+          },
+          '/v1/webhooks/pey/{webhook_token}/POST': {
+            throttlingRateLimit: envName === 'prod' ? 50 : 15,
+            throttlingBurstLimit: envName === 'prod' ? 100 : 30,
+          },
+        },
         loggingLevel: apigateway.MethodLoggingLevel.INFO,
         dataTraceEnabled: false,
         accessLogDestination: new apigateway.LogGroupLogDestination(apiAccessLogGroup),
@@ -446,6 +475,58 @@ export class ApiStack extends cdk.Stack {
       .addResource('pey')
       .addResource('{webhook_token}')
       .addMethod('POST', webhookIntegration);
+
+    if (config.enableWaf) {
+      const webAcl = new wafv2.CfnWebACL(this, 'NemiPayApiWaf', {
+        name: `nemipay-api-waf-${envName}`,
+        scope: 'REGIONAL',
+        defaultAction: { allow: {} },
+        visibilityConfig: {
+          cloudWatchMetricsEnabled: true,
+          metricName: `NemiPayApiWaf-${envName}`,
+          sampledRequestsEnabled: true,
+        },
+        rules: [
+          {
+            name: 'AWSManagedRulesCommonRuleSet',
+            priority: 1,
+            overrideAction: { none: {} },
+            statement: {
+              managedRuleGroupStatement: {
+                vendorName: 'AWS',
+                name: 'AWSManagedRulesCommonRuleSet',
+              },
+            },
+            visibilityConfig: {
+              cloudWatchMetricsEnabled: true,
+              metricName: `NemiPayCommonRules-${envName}`,
+              sampledRequestsEnabled: true,
+            },
+          },
+          {
+            name: 'IpRateLimit2000',
+            priority: 2,
+            action: { block: {} },
+            statement: {
+              rateBasedStatement: {
+                limit: 2000,
+                aggregateKeyType: 'IP',
+              },
+            },
+            visibilityConfig: {
+              cloudWatchMetricsEnabled: true,
+              metricName: `NemiPayIpRateLimit-${envName}`,
+              sampledRequestsEnabled: true,
+            },
+          },
+        ],
+      });
+
+      new wafv2.CfnWebACLAssociation(this, 'NemiPayApiWafAssoc', {
+        resourceArn: this.restApi.deploymentStage.stageArn,
+        webAclArn: webAcl.attrArn,
+      });
+    }
 
     // ------------------------------------------------------------------
     // Stack Outputs

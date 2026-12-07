@@ -31,5 +31,6 @@ final class SecretVaultTest extends TestCase
         $this->assertSame('', $vault->encrypt(''));
         $this->assertNull($vault->decrypt(''));
         $this->assertNull($vault->decrypt('unknown_prefix:abc'));
+        $this->assertFalse(SecretVault::is_using_weak_key());
     }
 }

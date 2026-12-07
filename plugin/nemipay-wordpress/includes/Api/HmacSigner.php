@@ -188,6 +188,47 @@ final class HmacSigner
         return set_transient($key, '1', $ttlSeconds);
     }
 
+    public static function cleanup_expired_nonces(int $batchLimit = 500): int
+    {
+        if (!isset($GLOBALS['wpdb']) || !$GLOBALS['wpdb'] instanceof \wpdb) {
+            return 0;
+        }
+        $wpdb = $GLOBALS['wpdb'];
+        $now = time();
+        $prefix = $wpdb->esc_like('_transient_timeout_nemipay_nonce_') . '%';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        $expiredTimeouts = $wpdb->get_col(
+            $wpdb->prepare(
+                "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND CAST(option_value AS UNSIGNED) < %d LIMIT %d",
+                $prefix,
+                $now,
+                max(1, min(1000, $batchLimit))
+            )
+        );
+        if (!is_array($expiredTimeouts) || $expiredTimeouts === []) {
+            return 0;
+        }
+
+        $namesToDelete = [];
+        foreach ($expiredTimeouts as $timeoutName) {
+            $timeoutStr = (string) $timeoutName;
+            $namesToDelete[] = $timeoutStr;
+            if (str_starts_with($timeoutStr, '_transient_timeout_')) {
+                $namesToDelete[] = '_transient_' . substr($timeoutStr, strlen('_transient_timeout_'));
+            }
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($namesToDelete), '%s'));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $deleted = $wpdb->query(
+            $wpdb->prepare(
+                "DELETE FROM {$wpdb->options} WHERE option_name IN ({$placeholders})",
+                ...$namesToDelete
+            )
+        );
+        return is_int($deleted) ? $deleted : 0;
+    }
+
     public function generate_uuid_v4(): string
     {
         $data = random_bytes(16);

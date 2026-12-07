@@ -481,3 +481,40 @@ def test_lightweight_authorizer_container_authenticates_without_app_container(aw
     built = authorizer.get_authorizer_container()
     assert isinstance(built, authorizer.AuthorizerContainer)
     authorizer.reset_authorizer_container()
+
+
+def test_prod_registration_closed_without_token_and_secrets_refresh_cooldown(aws_env) -> None:
+    from dataclasses import replace
+
+    from handlers.container import AppContainer
+
+    prod_settings = replace(aws_env.settings, env="prod", registration_token=None, registration_token_secret_arn=None)
+    prod_container = AppContainer.build(settings=prod_settings)
+    blocked_reg = tenants.dispatch(
+        {
+            "httpMethod": "POST",
+            "path": "/v1/tenants/register",
+            "headers": {},
+            "body": json.dumps({"siteUrl": "https://prod-no-token.example.com", "storeName": "Prod"}),
+            "isBase64Encoded": False,
+            "requestContext": {"stage": "prod", "identity": {"sourceIp": "203.0.113.10"}},
+        },
+        prod_container,
+    )
+    assert blocked_reg["statusCode"] == 503
+    assert json.loads(blocked_reg["body"])["error"]["code"] == "REGISTRATION_DISABLED"
+
+    # SecretsRepository cooldown limits force_refresh calls
+    tenant = register_sample_tenant(aws_env, "https://tienda-cd.mx", "Tienda CD", "pey_cd_key")
+    calls = {"count": 0}
+    orig_get = aws_env.secrets_repo._client.get_secret_value
+
+    def counting_get(**kwargs):
+        calls["count"] += 1
+        return orig_get(**kwargs)
+
+    aws_env.secrets_repo._client.get_secret_value = counting_get
+    aws_env.secrets_repo.invalidate(tenant.tenant_id)
+    assert aws_env.secrets_repo.get_tenant_secrets(tenant.tenant_id, force_refresh=True) is not None
+    assert aws_env.secrets_repo.get_tenant_secrets(tenant.tenant_id, force_refresh=True) is not None
+    assert calls["count"] == 1

@@ -25,7 +25,7 @@ from security.crypto_utils import (
 )
 from security.hmac_auth import HmacAuthError, sign_request, verify_hmac_request
 from security.sanitizer import mask_clabe, sanitize_for_log
-from security.ssrf import SsrfBlockedError, validate_callback_url
+from security.ssrf import SsrfBlockedError, resolve_and_validate_callback_url, validate_callback_url
 from security.standard_webhooks import WebhookSignatureError, verify_pey_webhook
 
 
@@ -279,3 +279,20 @@ def test_identifier_validators_and_extended_sanitizer() -> None:
     assert cleaned["callback"] == "[REDACTED]"
     assert cleaned["orderKey"] == "[REDACTED]"
     assert cleaned["msg"] == "Header Bearer [REDACTED] rejected"
+
+
+def test_resolve_and_validate_callback_url_returns_pinned_public_ip() -> None:
+    public_resolver = lambda h, p: [(2, 1, 6, "", ("93.184.216.34", p))]
+    url, pinned_ip = resolve_and_validate_callback_url(
+        "https://tienda.example.com/",
+        resolver=public_resolver,
+    )
+    assert url == "https://tienda.example.com"
+    assert pinned_ip == "93.184.216.34"
+
+    local_url, local_ip = resolve_and_validate_callback_url(
+        "http://localhost:8080/",
+        allow_insecure_local=True,
+    )
+    assert local_url == "http://localhost:8080"
+    assert local_ip is None

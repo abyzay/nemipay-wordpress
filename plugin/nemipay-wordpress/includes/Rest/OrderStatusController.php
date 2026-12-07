@@ -49,23 +49,27 @@ final class OrderStatusController
     {
         $nonce = (string) ($request->get_header('X-WP-Nonce') ?: $request->get_param('_wpnonce'));
         if ($nonce === '' || !wp_verify_nonce($nonce, 'wp_rest')) {
-            return new \WP_Error('rest_forbidden', __('Nonce de seguridad inválido.', 'nemipay-wordpress'), ['status' => 403]);
+            return new \WP_Error('rest_forbidden', __('Acceso denegado.', 'nemipay-wordpress'), ['status' => 403]);
         }
 
         $orderId = absint($request->get_param('order_id'));
-        $orderKey = sanitize_text_field((string) $request->get_param('key'));
-        $order = $orderId > 0 ? wc_get_order($orderId) : false;
+        $rawKey = $request->get_header('X-NemiPay-Order-Key');
+        if ($rawKey === null || $rawKey === '') {
+            $rawKey = $request->get_param('key');
+        }
+        $orderKey = sanitize_text_field((string) $rawKey);
+        $order = ($orderId > 0 && function_exists('wc_get_order')) ? wc_get_order($orderId) : false;
 
         if (!$order instanceof \WC_Order || $orderKey === '') {
-            return new \WP_Error('rest_not_found', __('Pedido no encontrado.', 'nemipay-wordpress'), ['status' => 404]);
+            return new \WP_Error('rest_forbidden', __('Acceso denegado.', 'nemipay-wordpress'), ['status' => 403]);
         }
 
         if (!hash_equals((string) $order->get_order_key(), $orderKey)) {
-            return new \WP_Error('rest_forbidden', __('Clave de pedido inválida.', 'nemipay-wordpress'), ['status' => 403]);
+            return new \WP_Error('rest_forbidden', __('Acceso denegado.', 'nemipay-wordpress'), ['status' => 403]);
         }
 
         if (method_exists($order, 'get_payment_method') && (string) $order->get_payment_method() !== 'nemipay_codi') {
-            return new \WP_Error('rest_forbidden', __('Método de pago incompatible.', 'nemipay-wordpress'), ['status' => 403]);
+            return new \WP_Error('rest_forbidden', __('Acceso denegado.', 'nemipay-wordpress'), ['status' => 403]);
         }
 
         return true;
@@ -129,15 +133,11 @@ final class OrderStatusController
             );
         }
 
-        if (function_exists('get_transient') && function_exists('set_transient')) {
-            $regenCdKey = 'nemipay_regen_cd_' . $order->get_id();
-            if (get_transient($regenCdKey) !== false) {
-                return new \WP_REST_Response(
-                    ['error' => __('Espera unos segundos antes de generar otro código QR.', 'nemipay-wordpress')],
-                    429
-                );
-            }
-            set_transient($regenCdKey, '1', 15);
+        if (!OrderPaymentService::acquire_atomic_lock('nemipay_regen_cd_' . $order->get_id(), 15, 'nemipay_cooldowns')) {
+            return new \WP_REST_Response(
+                ['error' => __('Espera unos segundos antes de generar otro código QR.', 'nemipay-wordpress')],
+                429
+            );
         }
 
         try {

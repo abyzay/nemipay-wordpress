@@ -105,28 +105,35 @@ class TenantService:
             ),
         )
 
-        self._repo.create_tenant_profile(
-            {
-                "tenant_id": tenant_id,
-                "site_url": normalized_site,
-                "store_name": req.storeName.strip(),
-                "wp_version": req.wpVersion,
-                "wc_version": req.wcVersion,
-                "plugin_version": req.pluginVersion,
-                "secret_arn": secret_arn,
-                "webhook_token_hash": webhook_token_hash,
-                "webhook_url": self._build_webhook_url(webhook_token),
-                "bank_account_mode": BankAccountMode.API_KEY_DEFAULT.value,
-                "active_pey_bank_account_id": None,
-                "checkout_ttl_seconds": self._settings.default_checkout_ttl_seconds,
-                "pey_api_key_configured": False,
-                "pey_webhook_secret_configured": False,
-                "last_webhook_at": None,
-                "status": "ACTIVE",
-                "created_at": now_iso,
-                "updated_at": now_iso,
-            }
-        )
+        try:
+            self._repo.create_tenant_profile(
+                {
+                    "tenant_id": tenant_id,
+                    "site_url": normalized_site,
+                    "store_name": req.storeName.strip(),
+                    "wp_version": req.wpVersion,
+                    "wc_version": req.wcVersion,
+                    "plugin_version": req.pluginVersion,
+                    "secret_arn": secret_arn,
+                    "webhook_token_hash": webhook_token_hash,
+                    "webhook_url": self._build_webhook_url(webhook_token),
+                    "bank_account_mode": BankAccountMode.API_KEY_DEFAULT.value,
+                    "active_pey_bank_account_id": None,
+                    "checkout_ttl_seconds": self._settings.default_checkout_ttl_seconds,
+                    "pey_api_key_configured": False,
+                    "pey_webhook_secret_configured": False,
+                    "last_webhook_at": None,
+                    "status": "ACTIVE",
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                }
+            )
+        except Exception:
+            try:
+                self._secrets.delete_tenant_secrets(tenant_id, force_delete=True)
+            except Exception:
+                pass
+            raise
 
         self._repo.write_audit_log(
             tenant_id=tenant_id,
@@ -151,7 +158,7 @@ class TenantService:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
         self._ensure_active_tenant(profile)
 
-        secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True)
+        secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True, respect_cooldown=False)
         if not secrets:
             raise DomainError(500, "SECRETS_MISSING", "Tenant secret record is missing.")
 
@@ -199,7 +206,7 @@ class TenantService:
             },
         )
 
-        return self.get_tenant_status(tenant_id)
+        return self.get_tenant_status(tenant_id, check_pey=req.peyApiKey is not None)
 
     def rotate_credentials(
         self, tenant_id: str, req: RotateCredentialsRequest
@@ -216,7 +223,7 @@ class TenantService:
             raise DomainError(404, "TENANT_NOT_FOUND", "Tenant not found.")
         self._ensure_active_tenant(profile)
 
-        secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True)
+        secrets = self._secrets.get_tenant_secrets(tenant_id, force_refresh=True, respect_cooldown=False)
         if not secrets:
             raise DomainError(500, "SECRETS_MISSING", "Tenant secret record is missing.")
 
@@ -460,7 +467,7 @@ class TenantService:
         mode = BankAccountMode(
             str(profile.get("bank_account_mode") or BankAccountMode.API_KEY_DEFAULT.value)
         )
-        bank_account_item = self._repo.get_current_bank_account(tenant_id)
+        bank_account_item = self._repo.get_current_bank_account(tenant_id, profile=profile)
         bank_dto: BankAccountDto | None = None
         if bank_account_item:
             if (

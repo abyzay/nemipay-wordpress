@@ -104,10 +104,32 @@ final class SecretVault
             && function_exists('get_current_blog_id');
     }
 
+    public static function is_using_weak_key(): bool
+    {
+        if (defined('NEMIPAY_ENCRYPTION_KEY') && is_string(NEMIPAY_ENCRYPTION_KEY) && strlen(NEMIPAY_ENCRYPTION_KEY) >= 16) {
+            return false;
+        }
+        $auth = function_exists('wp_salt') ? wp_salt('auth') : (defined('AUTH_KEY') ? (string) AUTH_KEY : '');
+        $secure = function_exists('wp_salt') ? wp_salt('secure_auth') : (defined('SECURE_AUTH_KEY') ? (string) SECURE_AUTH_KEY : '');
+        $weakPlaceholders = ['', 'put your unique phrase here', 'nemipay-fallback-auth', 'nemipay-fallback-secure'];
+        return in_array($auth, $weakPlaceholders, true)
+            || in_array($secure, $weakPlaceholders, true)
+            || strlen($auth) < 16
+            || strlen($secure) < 16;
+    }
+
     private function deriveKey(bool $blogScoped = false): string
     {
         if ($this->keyOverride !== null && $this->keyOverride !== '') {
             return hash('sha256', $this->keyOverride, true);
+        }
+
+        if (defined('NEMIPAY_ENCRYPTION_KEY') && is_string(NEMIPAY_ENCRYPTION_KEY) && NEMIPAY_ENCRYPTION_KEY !== '') {
+            if ($blogScoped && function_exists('get_current_blog_id')) {
+                $blogId = (int) get_current_blog_id();
+                return hash('sha256', NEMIPAY_ENCRYPTION_KEY . '|blog:' . $blogId . '|nemipay-vault-v2', true);
+            }
+            return hash('sha256', NEMIPAY_ENCRYPTION_KEY . '|nemipay-vault-v1', true);
         }
 
         $saltAuth = function_exists('wp_salt') ? wp_salt('auth') : (defined('AUTH_KEY') ? (string) AUTH_KEY : 'nemipay-fallback-auth');

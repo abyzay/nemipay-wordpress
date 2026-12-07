@@ -11,6 +11,7 @@ from handlers.http_utils import (
     get_header,
     handle_exception,
     json_response,
+    normalize_route_path,
     parse_int_query_param,
     parse_json_body,
 )
@@ -23,11 +24,11 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
     try:
         tenant_id = get_authorized_tenant_id(event)
         method = str(event.get("httpMethod") or "").upper()
-        path = str(event.get("path") or "")
+        path = normalize_route_path(event)
         path_params = event.get("pathParameters") or {}
         query = event.get("queryStringParameters") or {}
 
-        if method == "POST" and path.endswith("/v1/tenants/me/charges"):
+        if method == "POST" and path == "/v1/tenants/me/charges":
             idempotency_key = get_header(event, "Idempotency-Key") or ""
             req = CreateChargeRequest.model_validate(parse_json_body(event))
             charge_dto, created = container.charge_service.create_charge(
@@ -37,7 +38,7 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
             )
             return json_response(201 if created else 200, charge_dto.model_dump())
 
-        if method == "GET" and path.endswith("/v1/tenants/me/charges"):
+        if method == "GET" and path == "/v1/tenants/me/charges":
             limit = parse_int_query_param(query, "limit", default=25, min_value=1, max_value=100)
             result = container.charge_service.list_charges(
                 tenant_id=tenant_id,
@@ -50,24 +51,22 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
             )
             return json_response(200, result)
 
-        charge_id = path_params.get("charge_id")
-        if not charge_id and "/v1/tenants/me/charges/" in path:
-            tail = path.split("/v1/tenants/me/charges/", 1)[1].strip("/")
-            parts = tail.split("/")
-            if parts and parts[0]:
-                charge_id = parts[0]
+        prefix = "/v1/tenants/me/charges/"
+        if path.startswith(prefix):
+            tail = path[len(prefix) :]
+            parts = [p for p in tail.split("/") if p]
+            charge_id = path_params.get("charge_id") or (parts[0] if parts else None)
+            if not charge_id or not is_valid_resource_id(str(charge_id)):
+                raise DomainError(400, "INVALID_CHARGE_ID", "Identificador de cobro inválido.")
 
-        if charge_id and not is_valid_resource_id(str(charge_id)):
-            raise DomainError(400, "INVALID_CHARGE_ID", "Identificador de cobro inválido.")
+            if method == "GET" and len(parts) == 1:
+                sync = str(query.get("sync") or "0") == "1"
+                charge_dto = container.charge_service.get_charge(tenant_id, str(charge_id), sync=sync)
+                return json_response(200, charge_dto.model_dump())
 
-        if method == "GET" and charge_id and not path.endswith("/cancel"):
-            sync = str(query.get("sync") or "0") == "1"
-            charge_dto = container.charge_service.get_charge(tenant_id, str(charge_id), sync=sync)
-            return json_response(200, charge_dto.model_dump())
-
-        if method == "POST" and charge_id and path.endswith("/cancel"):
-            charge_dto = container.charge_service.cancel_charge(tenant_id, str(charge_id))
-            return json_response(200, charge_dto.model_dump())
+            if method == "POST" and len(parts) == 2 and parts[1] == "cancel":
+                charge_dto = container.charge_service.cancel_charge(tenant_id, str(charge_id))
+                return json_response(200, charge_dto.model_dump())
 
         return error_response(404, "ROUTE_NOT_FOUND", "Ruta de cobros no encontrada.")
     except Exception as exc:

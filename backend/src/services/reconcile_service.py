@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -95,31 +96,39 @@ class ReconcileService:
         if not secrets or not secrets.pey_api_key:
             return charge
 
-        try:
-            page = self._pey.get_codi_qr_transactions(secrets.pey_api_key, str(pey_qr_id))
-        except PeyApiError as exc:
-            if exc.status_code == 404 and past_grace and status == ChargeStatus.AWAITING_PAYMENT:
-                updated, transitioned = self._repo.transition_charge_status(
-                    tenant_id=tenant_id,
-                    charge_id=charge_id,
-                    to_status=ChargeStatus.EXPIRED,
-                    allowed_from=(ChargeStatus.AWAITING_PAYMENT,),
+        paid_tx = None
+        next_token: str | None = None
+        for _ in range(3):
+            try:
+                page = self._pey.get_codi_qr_transactions(
+                    secrets.pey_api_key, str(pey_qr_id), next_token=next_token
                 )
-                if transitioned:
-                    self._repo.record_charge_transition_metric(
+            except PeyApiError as exc:
+                if exc.status_code == 404 and past_grace and status == ChargeStatus.AWAITING_PAYMENT:
+                    updated, transitioned = self._repo.transition_charge_status(
                         tenant_id=tenant_id,
-                        from_status=status,
+                        charge_id=charge_id,
                         to_status=ChargeStatus.EXPIRED,
-                        created_day_iso=str(charge["created_at"])[:10],
+                        allowed_from=(ChargeStatus.AWAITING_PAYMENT,),
                     )
-                return updated or charge
-            raise DomainError(
-                502,
-                "PEY_UNAVAILABLE" if exc.is_retryable else "PEY_REJECTED",
-                exc.message,
-            ) from exc
+                    if transitioned:
+                        self._repo.record_charge_transition_metric(
+                            tenant_id=tenant_id,
+                            from_status=status,
+                            to_status=ChargeStatus.EXPIRED,
+                            created_day_iso=str(charge["created_at"])[:10],
+                        )
+                    return updated or charge
+                raise DomainError(
+                    502,
+                    "PEY_UNAVAILABLE" if exc.is_retryable else "PEY_REJECTED",
+                    exc.message,
+                ) from exc
 
-        paid_tx = next((tx for tx in page.items if tx.status == "PAID"), None)
+            paid_tx = next((tx for tx in page.items if tx.status == "PAID"), None)
+            if paid_tx is not None or not page.nextToken:
+                break
+            next_token = page.nextToken
         if paid_tx is not None:
             received_cents = pesos_to_cents(paid_tx.amount)
             expected_cents = int(charge["amount_cents"])
@@ -264,15 +273,22 @@ class ReconcileService:
                 for tid in empty_tenants:
                     by_tenant.pop(tid, None)
 
-            for charge in candidates:
-                scanned += 1
-                tenant_id = str(charge["tenant_id"])
+            def _process(charge: dict[str, Any]) -> tuple[bool, bool]:
+                tid = str(charge["tenant_id"])
                 try:
                     before = str(charge["status"])
-                    updated = self.reconcile_single_charge(tenant_id, charge, now_epoch=now)
-                    if str(updated["status"]) != before:
-                        transitioned += 1
+                    updated = self.reconcile_single_charge(tid, charge, now_epoch=now)
+                    return str(updated["status"]) != before, False
                 except Exception:
-                    errors += 1
+                    return False, True
+
+            if candidates:
+                scanned += len(candidates)
+                with ThreadPoolExecutor(max_workers=min(5, len(candidates))) as pool:
+                    for did_transition, had_error in pool.map(_process, candidates):
+                        if did_transition:
+                            transitioned += 1
+                        if had_error:
+                            errors += 1
 
         return {"scanned": scanned, "transitioned": transitioned, "errors": errors}

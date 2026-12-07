@@ -113,6 +113,20 @@ class ChargeService:
                 )
             existing_charge = self._repo.get_charge(tenant_id, str(existing_lock["charge_id"]))
             if existing_charge:
+                if (
+                    str(existing_charge.get("status")) == ChargeStatus.CREATING.value
+                    and not existing_charge.get("pey_codi_qr_id")
+                ):
+                    raise DomainError(
+                        503,
+                        "CHARGE_CREATION_IN_PROGRESS",
+                        "La creación del QR CoDi sigue pendiente. Reintenta en unos segundos.",
+                        details={"chargeId": str(existing_charge["charge_id"])},
+                    )
+                if existing_charge.get("qr_image") is None and existing_charge.get("pey_codi_qr_id"):
+                    existing_charge["qr_image"] = self._repo.get_charge_qr_image(
+                        tenant_id, str(existing_charge["charge_id"])
+                    )
                 return to_charge_dto(existing_charge), False
 
         if not self._repo.consume_rate_limit(tenant_id, "create_charge", limit=30, window_seconds=60):
@@ -212,6 +226,20 @@ class ChargeService:
             if race_lock:
                 existing_charge = self._repo.get_charge(tenant_id, str(race_lock["charge_id"]))
                 if existing_charge:
+                    if (
+                        str(existing_charge.get("status")) == ChargeStatus.CREATING.value
+                        and not existing_charge.get("pey_codi_qr_id")
+                    ):
+                        raise DomainError(
+                            503,
+                            "CHARGE_CREATION_IN_PROGRESS",
+                            "La creación del QR CoDi sigue pendiente. Reintenta en unos segundos.",
+                            details={"chargeId": str(existing_charge["charge_id"])},
+                        )
+                    if existing_charge.get("qr_image") is None and existing_charge.get("pey_codi_qr_id"):
+                        existing_charge["qr_image"] = self._repo.get_charge_qr_image(
+                            tenant_id, str(existing_charge["charge_id"])
+                        )
                     return to_charge_dto(existing_charge), False
             raise DomainError(409, "CONCURRENT_CONFLICT", "Conflicto concurrente al crear cobro.")
 
@@ -269,6 +297,14 @@ class ChargeService:
                 details={"chargeId": charge_id},
             ) from exc
 
+        if pey_qr.qrImage:
+            self._repo.put_charge_qr_image(
+                tenant_id=tenant_id,
+                charge_id=charge_id,
+                qr_image=pey_qr.qrImage,
+                ttl_epoch=now_epoch + ttl_seconds + 86400,
+            )
+
         updated, _ = self._repo.transition_charge_status(
             tenant_id=tenant_id,
             charge_id=charge_id,
@@ -277,7 +313,6 @@ class ChargeService:
             extra_updates={
                 "pey_codi_qr_id": pey_qr.id,
                 "qr_string": pey_qr.qrString,
-                "qr_image": pey_qr.qrImage,
             },
         )
         self._repo.increment_daily_metric(tenant_id, now_iso[:10], pending_delta=1)
@@ -293,7 +328,10 @@ class ChargeService:
                 "peyCodiQrId": pey_qr.id,
             },
         )
-        return to_charge_dto(updated or created_record), True
+        dto_source = dict(updated or created_record)
+        if pey_qr.qrImage:
+            dto_source["qr_image"] = pey_qr.qrImage
+        return to_charge_dto(dto_source), True
 
     def get_charge(self, tenant_id: str, charge_id: str, sync: bool = False) -> ChargeDto:
         if not is_valid_resource_id(charge_id):
@@ -303,10 +341,14 @@ class ChargeService:
             raise DomainError(404, "CHARGE_NOT_FOUND", "Cobro no encontrado.")
 
         if not sync:
+            if charge.get("qr_image") is None and charge.get("pey_codi_qr_id"):
+                charge["qr_image"] = self._repo.get_charge_qr_image(tenant_id, charge_id)
             return to_charge_dto(charge)
 
         current_status = ChargeStatus(str(charge["status"]))
         if current_status in (ChargeStatus.CONFIRMED, ChargeStatus.FAILED, ChargeStatus.UNDER_REVIEW):
+            if charge.get("qr_image") is None and charge.get("pey_codi_qr_id"):
+                charge["qr_image"] = self._repo.get_charge_qr_image(tenant_id, charge_id)
             return to_charge_dto(charge)
 
         claimed = self._repo.claim_check_turn(
@@ -315,9 +357,13 @@ class ChargeService:
             min_interval_seconds=self._settings.min_check_interval_seconds,
         )
         if not claimed:
+            if charge.get("qr_image") is None and charge.get("pey_codi_qr_id"):
+                charge["qr_image"] = self._repo.get_charge_qr_image(tenant_id, charge_id)
             return to_charge_dto(charge)
 
         reconciled = self._reconcile.reconcile_single_charge(tenant_id, charge)
+        if reconciled.get("qr_image") is None and reconciled.get("pey_codi_qr_id"):
+            reconciled["qr_image"] = self._repo.get_charge_qr_image(tenant_id, charge_id)
         return to_charge_dto(reconciled)
 
     def list_charges(

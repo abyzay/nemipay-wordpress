@@ -107,24 +107,30 @@ class WebhookService:
                         headers=headers,
                     )
                 except WebhookSignatureError as retry_exc:
+                    if self._repo.consume_rate_limit(
+                        tenant_id, "webhook_sig_fail_audit", limit=10, window_seconds=300
+                    ):
+                        self._repo.write_audit_log(
+                            tenant_id=tenant_id,
+                            actor="pey_webhook",
+                            action="webhook.signature_failed",
+                            target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
+                            result="REJECTED",
+                            details={"reason": str(retry_exc)},
+                        )
+                    raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(retry_exc)) from retry_exc
+            else:
+                if self._repo.consume_rate_limit(
+                    tenant_id, "webhook_sig_fail_audit", limit=10, window_seconds=300
+                ):
                     self._repo.write_audit_log(
                         tenant_id=tenant_id,
                         actor="pey_webhook",
                         action="webhook.signature_failed",
                         target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
                         result="REJECTED",
-                        details={"reason": str(retry_exc)},
+                        details={"reason": str(exc)},
                     )
-                    raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(retry_exc)) from retry_exc
-            else:
-                self._repo.write_audit_log(
-                    tenant_id=tenant_id,
-                    actor="pey_webhook",
-                    action="webhook.signature_failed",
-                    target_id=(headers.get("webhook-id") or headers.get("Webhook-Id")),
-                    result="REJECTED",
-                    details={"reason": str(exc)},
-                )
                 raise DomainError(401, "INVALID_WEBHOOK_SIGNATURE", str(exc)) from exc
 
         event_type = str(payload.get("type") or "")

@@ -225,3 +225,45 @@ def test_scheduled_reconcile_confirms_paid_and_expires_unpaid(aws_env) -> None:
     assert summary["totalPendingCount"] == 0
     assert summary["totalExpiredCount"] == 1
     assert summary["totalFailedCount"] == 0
+
+
+def test_webhook_retry_after_failed_and_creating_charge_idempotency_recovery(aws_env) -> None:
+    tenant = register_sample_tenant(aws_env, "https://tienda-retry.mx", "Tienda Retry", "pey_retry_key")
+
+    # Failed webhook claim must allow retry on the same webhook_id
+    assert aws_env.repo.claim_webhook_event(tenant.tenant_id, "wh_retry_1", "codi.qr.payment_received", {"a": 1}) is True
+    aws_env.repo.mark_webhook_event_processed(tenant.tenant_id, "wh_retry_1", error="SQS_ERROR")
+    assert aws_env.repo.claim_webhook_event(tenant.tenant_id, "wh_retry_1", "codi.qr.payment_received", {"a": 1}) is True
+    aws_env.repo.mark_webhook_event_processed(tenant.tenant_id, "wh_retry_1", error=None)
+    assert aws_env.repo.claim_webhook_event(tenant.tenant_id, "wh_retry_1", "codi.qr.payment_received", {"a": 1}) is False
+
+    # Replay on a CREATING charge without QR returns 503 CHARGE_CREATION_IN_PROGRESS
+    idem_key = str(uuid.uuid4())
+    with respx.mock:
+        respx.post("https://api.pey.mx/codi/qr").mock(
+            return_value=httpx.Response(504, json={"error": {"type": "TIMEOUT", "message": "Timeout"}})
+        )
+        first = charges.dispatch(
+            make_apigw_event(
+                "POST",
+                "/v1/tenants/me/charges",
+                tenant_id=tenant.tenant_id,
+                headers={"Idempotency-Key": idem_key},
+                body={"wcOrderId": "950", "wcOrderNumber": "950", "wcOrderKey": "k950", "amountCents": 1500},
+            ),
+            aws_env,
+        )
+        assert first["statusCode"] == 502
+
+    replay = charges.dispatch(
+        make_apigw_event(
+            "POST",
+            "/v1/tenants/me/charges",
+            tenant_id=tenant.tenant_id,
+            headers={"Idempotency-Key": idem_key},
+            body={"wcOrderId": "950", "wcOrderNumber": "950", "wcOrderKey": "k950", "amountCents": 1500},
+        ),
+        aws_env,
+    )
+    assert replay["statusCode"] == 503
+    assert json.loads(replay["body"])["error"]["code"] == "CHARGE_CREATION_IN_PROGRESS"

@@ -41,12 +41,12 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     return _is_forbidden_ip_obj(ipaddress.ip_address(ip_str))
 
 
-def validate_callback_url(
+def resolve_and_validate_callback_url(
     url: str,
     allow_insecure_local: bool = False,
     resolver: DnsResolver | None = None,
-) -> str:
-    """Validate that a WordPress site/callback URL is safe from SSRF."""
+) -> tuple[str, str | None]:
+    """Validate that a WordPress site/callback URL is safe from SSRF and return (normalized_url, pinned_ip)."""
     trimmed = (url or "").strip()
     parsed = urlparse(trimmed)
 
@@ -70,6 +70,7 @@ def validate_callback_url(
     if parsed.port is not None and not allow_insecure_local and parsed.port != 443:
         raise SsrfBlockedError("Only standard HTTPS port 443 is permitted.")
 
+    pinned_ip: str | None = None
     if not allow_insecure_local:
         if (
             hostname == "localhost"
@@ -82,8 +83,10 @@ def validate_callback_url(
 
         # Direct IP literal check before DNS resolution
         try:
-            if _is_forbidden_ip(hostname):
+            ip_obj = ipaddress.ip_address(hostname)
+            if _is_forbidden_ip_obj(ip_obj):
                 raise SsrfBlockedError("Private or reserved IP addresses are not allowed.")
+            pinned_ip = str(ip_obj)
         except ValueError:
             # Hostname is a domain name; resolve and inspect all returned IPs
             resolve_fn = resolver or (lambda h, p: socket.getaddrinfo(h, p, type=socket.SOCK_STREAM))
@@ -100,7 +103,23 @@ def validate_callback_url(
                 resolved_ip = str(sockaddr[0]).split("%", 1)[0]
                 if _is_forbidden_ip(resolved_ip):
                     raise SsrfBlockedError("Resolved destination IP is private or reserved.") from None
+                if pinned_ip is None:
+                    pinned_ip = resolved_ip
 
     normalized_path = parsed.path.rstrip("/")
     port_suffix = f":{parsed.port}" if parsed.port is not None else ""
-    return f"{parsed.scheme.lower()}://{hostname}{port_suffix}{normalized_path}"
+    return f"{parsed.scheme.lower()}://{hostname}{port_suffix}{normalized_path}", pinned_ip
+
+
+def validate_callback_url(
+    url: str,
+    allow_insecure_local: bool = False,
+    resolver: DnsResolver | None = None,
+) -> str:
+    """Validate that a WordPress site/callback URL is safe from SSRF."""
+    normalized_url, _ = resolve_and_validate_callback_url(
+        url,
+        allow_insecure_local=allow_insecure_local,
+        resolver=resolver,
+    )
+    return normalized_url

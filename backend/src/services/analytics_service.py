@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from models.api import AnalyticsSummaryDto, DailySeriesPointDto
@@ -45,28 +46,37 @@ class AnalyticsService:
                 today_cents = cm
                 today_count = cc
 
-        # Exact live 30-day counts from GSI3 so transitions (e.g. pending -> expired/confirmed) never double-count
-        total_confirmed = self._repo.count_charges_by_status(
-            tenant_id, ChargeStatus.CONFIRMED, start_30, today_str
+        # Exact live 30-day counts from GSI3 executed in parallel so transitions never double-count
+        statuses_to_count = (
+            ChargeStatus.CONFIRMED,
+            ChargeStatus.AWAITING_PAYMENT,
+            ChargeStatus.CREATING,
+            ChargeStatus.EXPIRED,
+            ChargeStatus.FAILED,
+            ChargeStatus.CANCELLED,
+            ChargeStatus.UNDER_REVIEW,
         )
-        total_pending = self._repo.count_charges_by_status(
-            tenant_id, ChargeStatus.AWAITING_PAYMENT, start_30, today_str
-        ) + self._repo.count_charges_by_status(
-            tenant_id, ChargeStatus.CREATING, start_30, today_str
-        )
-        total_expired = self._repo.count_charges_by_status(
-            tenant_id, ChargeStatus.EXPIRED, start_30, today_str
-        )
+        with ThreadPoolExecutor(max_workers=len(statuses_to_count)) as pool:
+            counts = dict(
+                zip(
+                    statuses_to_count,
+                    pool.map(
+                        lambda st: self._repo.count_charges_by_status(
+                            tenant_id, st, start_30, today_str
+                        ),
+                        statuses_to_count,
+                    ),
+                    strict=True,
+                )
+            )
+
+        total_confirmed = counts[ChargeStatus.CONFIRMED]
+        total_pending = counts[ChargeStatus.AWAITING_PAYMENT] + counts[ChargeStatus.CREATING]
+        total_expired = counts[ChargeStatus.EXPIRED]
         total_failed = (
-            self._repo.count_charges_by_status(
-                tenant_id, ChargeStatus.FAILED, start_30, today_str
-            )
-            + self._repo.count_charges_by_status(
-                tenant_id, ChargeStatus.CANCELLED, start_30, today_str
-            )
-            + self._repo.count_charges_by_status(
-                tenant_id, ChargeStatus.UNDER_REVIEW, start_30, today_str
-            )
+            counts[ChargeStatus.FAILED]
+            + counts[ChargeStatus.CANCELLED]
+            + counts[ChargeStatus.UNDER_REVIEW]
         )
 
         series: list[DailySeriesPointDto] = []

@@ -10,6 +10,7 @@ from handlers.http_utils import (
     get_authorized_tenant_id,
     handle_exception,
     json_response,
+    normalize_route_path,
     parse_int_query_param,
 )
 
@@ -18,10 +19,10 @@ def dispatch(event: dict[str, Any], container: AppContainer) -> dict[str, Any]:
     try:
         tenant_id = get_authorized_tenant_id(event)
         method = str(event.get("httpMethod") or "").upper()
-        path = str(event.get("path") or "")
+        path = normalize_route_path(event)
         query = event.get("queryStringParameters") or {}
 
-        if method == "GET" and path.endswith("/v1/tenants/me/analytics/summary"):
+        if method == "GET" and path == "/v1/tenants/me/analytics/summary":
             days = parse_int_query_param(query, "days", default=14, min_value=1, max_value=30)
             summary = container.analytics_service.get_summary(tenant_id, days=days)
             return json_response(200, summary.model_dump())

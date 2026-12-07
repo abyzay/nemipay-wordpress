@@ -662,7 +662,7 @@
             + '<div class="np-field"><label>RFC (opcional)</label><input type="text" class="np-input" id="np-ba-taxid" placeholder="XAXX010101000"></div>'
             + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;">'
             + '<button type="submit" class="np-btn np-btn-secondary"' + (b.connected ? '' : ' disabled') + '>Registrar CLABE en Pey</button>'
-            + '<button type="button" class="np-btn np-btn-ghost np-btn-sm" id="np-fill-test-clabe">Usar CLABE de prueba oficial Pey</button>'
+            + (cfg.testClabe ? '<button type="button" class="np-btn np-btn-ghost np-btn-sm" id="np-fill-test-clabe">Usar CLABE de prueba oficial Pey</button>' : '')
             + '</div></form>'
             + '<hr style="border:none;border-top:1px solid #EFEAF8;margin:16px 0;">'
             + '<form id="np-settings-gateway-form">'

@@ -63,6 +63,22 @@ def test_full_checkout_payment_flow_to_wp_callback_and_analytics(aws_env) -> Non
     assert charge_data["peyCodiQrId"] == "qr_flow_01"
     assert charge_data["qrImage"].startswith("iVBORw0KGgo")
 
+    # Verify qr_image is stored outside CHARGE# item (never replicated to GSIs) and hydrated on GET
+    raw_charge_item = aws_env.repo.get_charge(tenant.tenant_id, charge_data["chargeId"])
+    assert raw_charge_item is not None
+    assert "qr_image" not in raw_charge_item
+    fetched_resp = charges.dispatch(
+        make_apigw_event(
+            "GET",
+            f"/v1/tenants/me/charges/{charge_data['chargeId']}",
+            tenant_id=tenant.tenant_id,
+            path_params={"charge_id": charge_data["chargeId"]},
+        ),
+        aws_env,
+    )
+    assert fetched_resp["statusCode"] == 200
+    assert json.loads(fetched_resp["body"])["qrImage"] == charge_data["qrImage"]
+
     # 2. Idempotent replay -> 200 same chargeId
     resp2 = charges.dispatch(
         make_apigw_event(

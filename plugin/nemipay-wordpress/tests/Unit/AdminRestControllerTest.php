@@ -35,6 +35,17 @@ final class AdminRestControllerTest extends TestCase
         $GLOBALS['nemipay_test_cap'] = true;
         $allowed = $controller->check_admin_permission($request);
         $this->assertTrue($allowed);
+
+        // Shop Manager (manage_woocommerce without manage_options) must be blocked on sensitive routes
+        $GLOBALS['nemipay_test_caps'] = ['manage_woocommerce' => true, 'manage_options' => false];
+        $this->assertTrue($controller->check_admin_permission($request));
+        $sensitiveDenied = $controller->check_sensitive_admin_permission($request);
+        $this->assertInstanceOf(WP_Error::class, $sensitiveDenied);
+        $this->assertSame(403, $sensitiveDenied->data['status'] ?? null);
+
+        $GLOBALS['nemipay_test_caps'] = ['manage_woocommerce' => true, 'manage_options' => true];
+        $this->assertTrue($controller->check_sensitive_admin_permission($request));
+        unset($GLOBALS['nemipay_test_caps']);
     }
 
     public function test_validate_api_base_url_enforces_https_and_blocks_metadata(): void
@@ -48,8 +59,14 @@ final class AdminRestControllerTest extends TestCase
             OptionsRepository::validate_api_base_url('http://localhost:8001/')
         );
 
-        $this->expectException(\InvalidArgumentException::class);
-        OptionsRepository::validate_api_base_url('http://169.254.169.254/latest/meta-data');
+        foreach (['http://169.254.169.254/latest/meta-data', 'https://10.0.0.5', 'https://192.168.1.10'] as $badUrl) {
+            try {
+                OptionsRepository::validate_api_base_url($badUrl);
+                $this->fail('Expected InvalidArgumentException for ' . $badUrl);
+            } catch (\InvalidArgumentException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
     }
 
     public function test_build_local_bootstrap_returns_zero_http_hydration_payload(): void

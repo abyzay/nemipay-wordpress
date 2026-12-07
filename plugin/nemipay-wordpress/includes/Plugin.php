@@ -56,6 +56,14 @@ final class Plugin
         }
         add_action('rest_api_init', [$this, 'register_rest_routes']);
         add_filter('plugin_action_links_' . NEMIPAY_WC_BASENAME, [$this, 'add_plugin_action_links']);
+        add_action('nemipay_cleanup_expired_nonces', [HmacSigner::class, 'cleanup_expired_nonces']);
+        if (
+            function_exists('wp_next_scheduled')
+            && function_exists('wp_schedule_event')
+            && !wp_next_scheduled('nemipay_cleanup_expired_nonces')
+        ) {
+            wp_schedule_event(time() + 3600, 'daily', 'nemipay_cleanup_expired_nonces');
+        }
 
         if (is_admin() && class_exists(\NemiPay\WooCommerce\Admin\AdminMenu::class)) {
             $adminMenu = new \NemiPay\WooCommerce\Admin\AdminMenu($this->options(), $this->aws_client());

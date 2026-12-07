@@ -10,8 +10,39 @@ from typing import Any
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.types import TypeSerializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
+
+_TYPE_SERIALIZER = TypeSerializer()
+
+_CHARGE_LIST_ATTRS = (
+    "PK",
+    "SK",
+    "GSI3PK",
+    "GSI3SK",
+    "charge_id",
+    "wc_order_id",
+    "wc_order_number",
+    "amount_cents",
+    "currency",
+    "concept",
+    "num_ref",
+    "status",
+    "pey_codi_qr_id",
+    "pey_transaction_id",
+    "pey_tracking_key",
+    "expires_at",
+    "paid_at",
+    "paid_after_expiry",
+    "failure_reason",
+    "overpayment_count",
+    "wp_callback_status",
+    "created_at",
+    "updated_at",
+)
+_CHARGE_LIST_ATTR_NAMES = {f"#proj_{idx}": attr for idx, attr in enumerate(_CHARGE_LIST_ATTRS)}
+_CHARGE_LIST_PROJECTION = ", ".join(_CHARGE_LIST_ATTR_NAMES.keys())
 
 from models.common import (
     BankAccountCodiStatus,
@@ -303,11 +334,13 @@ class DynamoDBRepository:
         )
         return resp.get("Item")
 
-    def get_current_bank_account(self, tenant_id: str) -> dict[str, Any] | None:
-        profile = self.get_tenant_profile(tenant_id)
-        if not profile:
+    def get_current_bank_account(
+        self, tenant_id: str, profile: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        resolved_profile = profile if profile is not None else self.get_tenant_profile(tenant_id)
+        if not resolved_profile:
             return None
-        active_id = profile.get("active_pey_bank_account_id")
+        active_id = resolved_profile.get("active_pey_bank_account_id")
         if active_id:
             account = self.get_bank_account(tenant_id, str(active_id))
             if account:
@@ -461,6 +494,28 @@ class DynamoDBRepository:
         resp = self._table.get_item(Key={"PK": f"TENANT#{tenant_id}", "SK": f"CHARGE#{charge_id}"})
         return resp.get("Item")
 
+    def put_charge_qr_image(
+        self,
+        tenant_id: str,
+        charge_id: str,
+        qr_image: str,
+        ttl_epoch: int,
+    ) -> None:
+        self._table.put_item(
+            Item={
+                "PK": f"TENANT#{tenant_id}",
+                "SK": f"CHARGE_QR#{charge_id}",
+                "charge_id": charge_id,
+                "qr_image": qr_image,
+                "ttl_epoch": ttl_epoch,
+            }
+        )
+
+    def get_charge_qr_image(self, tenant_id: str, charge_id: str) -> str | None:
+        resp = self._table.get_item(Key={"PK": f"TENANT#{tenant_id}", "SK": f"CHARGE_QR#{charge_id}"})
+        item = resp.get("Item")
+        return str(item["qr_image"]) if item and item.get("qr_image") else None
+
     def find_charge_by_pey_qr_id(
         self, codi_qr_id: str, tenant_id: str | None = None
     ) -> dict[str, Any] | None:
@@ -519,6 +574,8 @@ class DynamoDBRepository:
                     "KeyConditionExpression": key_expr,
                     "ScanIndexForward": False,
                     "Limit": page_limit,
+                    "ProjectionExpression": _CHARGE_LIST_PROJECTION,
+                    "ExpressionAttributeNames": dict(_CHARGE_LIST_ATTR_NAMES),
                 }
             else:
                 kwargs = {
@@ -526,6 +583,8 @@ class DynamoDBRepository:
                     & Key("SK").begins_with("CHARGE#"),
                     "ScanIndexForward": False,
                     "Limit": page_limit,
+                    "ProjectionExpression": _CHARGE_LIST_PROJECTION,
+                    "ExpressionAttributeNames": dict(_CHARGE_LIST_ATTR_NAMES),
                 }
 
             if next_key:
@@ -593,10 +652,6 @@ class DynamoDBRepository:
         allowed_from: tuple[ChargeStatus, ...],
         extra_updates: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any] | None, bool]:
-        existing = self.get_charge(tenant_id, charge_id)
-        if not existing:
-            return None, False
-
         now = utc_now_iso()
         to_val = to_status.value
         updates: dict[str, Any] = {
@@ -604,9 +659,7 @@ class DynamoDBRepository:
             "status": to_val,
             "updated_at": now,
             "GSI2PK": f"STATUS#{to_val}",
-            "GSI2SK": f"EXPIRES#{existing['expires_at']}#{charge_id}",
             "GSI3PK": f"TENANT#{tenant_id}#STATUS#{to_val}",
-            "GSI3SK": f"CREATED#{existing['created_at']}#{charge_id}",
         }
         if "pey_codi_qr_id" in updates and updates["pey_codi_qr_id"]:
             updates["GSI1PK"] = f"PEY_QR#{updates['pey_codi_qr_id']}"
@@ -635,7 +688,7 @@ class DynamoDBRepository:
                 UpdateExpression="SET " + ", ".join(set_parts),
                 ExpressionAttributeNames=names,
                 ExpressionAttributeValues=values,
-                ConditionExpression=f"#curr_status IN ({', '.join(allowed_placeholders)})",
+                ConditionExpression=f"attribute_exists(PK) AND #curr_status IN ({', '.join(allowed_placeholders)})",
                 ReturnValues="ALL_NEW",
             )
             return resp["Attributes"], True
@@ -736,10 +789,14 @@ class DynamoDBRepository:
         self,
         status: ChargeStatus,
         limit: int = 25,
+        max_expires_iso: str | None = None,
     ) -> list[dict[str, Any]]:
+        key_expr = Key("GSI2PK").eq(f"STATUS#{status.value}")
+        if max_expires_iso:
+            key_expr = key_expr & Key("GSI2SK").lte(f"EXPIRES#{max_expires_iso}~")
         resp = self._table.query(
             IndexName="GSI2",
-            KeyConditionExpression=Key("GSI2PK").eq(f"STATUS#{status.value}"),
+            KeyConditionExpression=key_expr,
             ScanIndexForward=True,
             Limit=limit,
         )
@@ -770,7 +827,8 @@ class DynamoDBRepository:
                     "received_at": utc_now_iso(),
                     "ttl_epoch": now_epoch + 90 * 86400,
                 },
-                ConditionExpression="attribute_not_exists(PK)",
+                ConditionExpression="attribute_not_exists(PK) OR processing_status = :failed",
+                ExpressionAttributeValues={":failed": "FAILED"},
             )
             return True
         except ClientError as exc:
@@ -900,11 +958,12 @@ class DynamoDBRepository:
         status: ChargeStatus,
         start_day_iso: str,
         end_day_iso: str,
+        max_pages: int = 20,
     ) -> int:
         """Count charges for a tenant and status in a date range using GSI3."""
         total = 0
         next_key: dict[str, Any] | None = None
-        while True:
+        for _ in range(max_pages):
             kwargs: dict[str, Any] = {
                 "IndexName": "GSI3",
                 "Select": "COUNT",
@@ -966,7 +1025,4 @@ class DynamoDBRepository:
 
     @staticmethod
     def _serialize_item(item: dict[str, Any]) -> dict[str, Any]:
-        from boto3.dynamodb.types import TypeSerializer
-
-        serializer = TypeSerializer()
-        return {k: serializer.serialize(_dynamodb_safe(v)) for k, v in item.items()}
+        return {k: _TYPE_SERIALIZER.serialize(_dynamodb_safe(v)) for k, v in item.items()}

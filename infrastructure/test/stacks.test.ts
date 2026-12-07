@@ -7,7 +7,7 @@ import { ObservabilityStack } from '../lib/observability-stack';
 import { SecurityStack } from '../lib/security-stack';
 import * as logs from 'aws-cdk-lib/aws-logs';
 
-function buildTestStacks() {
+function buildTestStacks(overrides: Partial<NemiPayEnvConfig> = {}) {
   const app = new cdk.App();
   const config: NemiPayEnvConfig = {
     envName: 'dev',
@@ -19,7 +19,9 @@ function buildTestStacks() {
     minChargeCents: 1,
     maxChargeCents: 1250000,
     defaultCheckoutTtlSeconds: 600,
+    enableWaf: false,
     skipBundling: true,
+    ...overrides,
   };
 
   const env = { account: '123456789012', region: 'us-east-1' };
@@ -178,5 +180,25 @@ describe('NemiPay AWS CDK Infrastructure', () => {
   test('ObservabilityStack provisions CloudWatch dashboard and 4 alarms', () => {
     observabilityTemplate.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
     observabilityTemplate.resourceCountIs('AWS::CloudWatch::Alarm', 4);
+  });
+
+  test('Prod ApiStack provisions WAFv2 WebACL, reserved concurrency, and SQS 180s visibility timeout', () => {
+    const prod = buildTestStacks({
+      envName: 'prod',
+      enableWaf: true,
+      publicRouteReservedConcurrency: 25,
+      registrationTokenSecretArn:
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:nemipay/prod/reg-token-AbCdEf',
+    });
+    prod.apiTemplate.resourceCountIs('AWS::WAFv2::WebACL', 1);
+    prod.apiTemplate.resourceCountIs('AWS::WAFv2::WebACLAssociation', 1);
+    prod.apiTemplate.hasResourceProperties('AWS::SQS::Queue', {
+      QueueName: 'nemipay-wp-callbacks-prod',
+      VisibilityTimeout: 180,
+    });
+    prod.apiTemplate.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'nemipay-tenants-prod',
+      ReservedConcurrentExecutions: 25,
+    });
   });
 });

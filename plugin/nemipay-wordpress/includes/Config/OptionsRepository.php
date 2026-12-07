@@ -67,18 +67,51 @@ final class OptionsRepository
             throw new \InvalidArgumentException('La URL del backend AWS no puede incluir parámetros ni fragmentos.');
         }
 
-        if ($host === '169.254.169.254' || $host === 'metadata.google.internal' || str_ends_with($host, '.internal')) {
-            if ($host !== 'host.docker.internal') {
-                throw new \InvalidArgumentException('Host interno no permitido para la URL del backend.');
-            }
+        $isLocalHost = in_array($host, ['localhost', '127.0.0.1', 'host.docker.internal'], true);
+        $wpEnvType = function_exists('wp_get_environment_type') ? (string) wp_get_environment_type() : '';
+        $debugAllowed = $wpEnvType !== ''
+            ? in_array($wpEnvType, ['local', 'development'], true)
+            : ((defined('WP_DEBUG') && WP_DEBUG) || PHP_SAPI === 'cli');
+
+        $isPrivateOrReservedIp = filter_var($host, FILTER_VALIDATE_IP) !== false
+            && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        $isInternalHost = in_array($host, ['localhost', '127.0.0.1', '::1', 'metadata.google.internal'], true)
+            || str_ends_with($host, '.localhost')
+            || str_ends_with($host, '.local')
+            || (str_ends_with($host, '.internal') && $host !== 'host.docker.internal')
+            || str_ends_with($host, '.arpa');
+
+        if ($isPrivateOrReservedIp || ($isInternalHost && !($isLocalHost && $debugAllowed))) {
+            throw new \InvalidArgumentException('Host interno o IP privada no permitida para la URL del backend.');
         }
 
         if ($scheme === 'https') {
+            $allowedHosts = [];
+            if (defined('NEMIPAY_ALLOWED_API_HOSTS')) {
+                $rawAllowed = NEMIPAY_ALLOWED_API_HOSTS;
+                $list = is_array($rawAllowed) ? $rawAllowed : explode(',', (string) $rawAllowed);
+                foreach ($list as $item) {
+                    $cleanHost = strtolower(trim((string) $item));
+                    if ($cleanHost !== '') {
+                        $allowedHosts[] = $cleanHost;
+                    }
+                }
+            }
+            if (function_exists('apply_filters')) {
+                $filtered = apply_filters('nemipay_allowed_api_hosts', $allowedHosts);
+                if (is_array($filtered)) {
+                    $allowedHosts = array_values(array_filter(array_map(
+                        static fn (mixed $h): string => strtolower(trim((string) $h)),
+                        $filtered
+                    )));
+                }
+            }
+            if ($allowedHosts !== [] && !in_array($host, $allowedHosts, true)) {
+                throw new \InvalidArgumentException('El host del backend AWS no está en la lista permitida.');
+            }
             return $trimmed;
         }
 
-        $isLocalHost = in_array($host, ['localhost', '127.0.0.1', 'host.docker.internal'], true);
-        $debugAllowed = !defined('WP_DEBUG') || WP_DEBUG || defined('WP_ENVIRONMENT_TYPE');
         if ($scheme === 'http' && $isLocalHost && $debugAllowed) {
             return $trimmed;
         }

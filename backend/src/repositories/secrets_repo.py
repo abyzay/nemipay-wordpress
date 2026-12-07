@@ -60,13 +60,17 @@ class SecretsRepository:
         endpoint_url: str | None = None,
         cache_ttl_seconds: int = 60,
         max_cache_entries: int = 256,
+        refresh_cooldown_seconds: int = 15,
         client: Any | None = None,
     ) -> None:
         self._env = env
         self._kms_key_id = kms_key_id
         self._cache_ttl = max(0, cache_ttl_seconds)
         self._max_cache_entries = max(1, max_cache_entries)
+        self._refresh_cooldown = max(0, refresh_cooldown_seconds)
         self._cache: OrderedDict[str, tuple[float, TenantSecrets]] = OrderedDict()
+        self._last_forced_refresh: dict[str, float] = {}
+        self._raw_cache: dict[str, tuple[float, str]] = {}
         self._client = client or boto3.client(
             "secretsmanager",
             region_name=region_name,
@@ -99,6 +103,7 @@ class SecretsRepository:
 
     def invalidate(self, tenant_id: str) -> None:
         self._cache.pop(tenant_id, None)
+        self._last_forced_refresh.pop(tenant_id, None)
 
     def create_tenant_secrets(self, tenant_id: str, secrets_data: TenantSecrets) -> str:
         name = self.secret_name(tenant_id)
@@ -126,14 +131,32 @@ class SecretsRepository:
         self._cache_set(tenant_id, secrets_data)
         return arn
 
-    def get_tenant_secrets(self, tenant_id: str, force_refresh: bool = False) -> TenantSecrets | None:
-        if not force_refresh and self._cache_ttl > 0:
+    def get_tenant_secrets(
+        self,
+        tenant_id: str,
+        force_refresh: bool = False,
+        respect_cooldown: bool = True,
+    ) -> TenantSecrets | None:
+        now_mono = time.monotonic()
+        if self._cache_ttl > 0:
             cached = self._cache.get(tenant_id)
-            if cached:
-                if time.monotonic() < cached[0]:
+            if cached and now_mono < cached[0]:
+                if not force_refresh:
                     self._cache.move_to_end(tenant_id)
                     return cached[1]
+                last_forced = self._last_forced_refresh.get(tenant_id, 0.0)
+                if (
+                    respect_cooldown
+                    and self._refresh_cooldown > 0
+                    and (now_mono - last_forced) < self._refresh_cooldown
+                ):
+                    self._cache.move_to_end(tenant_id)
+                    return cached[1]
+            elif cached and now_mono >= cached[0]:
                 self._cache.pop(tenant_id, None)
+
+        if force_refresh:
+            self._last_forced_refresh[tenant_id] = now_mono
 
         name = self.secret_name(tenant_id)
         try:
@@ -161,3 +184,34 @@ class SecretsRepository:
         )
         self._cache_set(tenant_id, updated)
         return updated
+
+    def delete_tenant_secrets(self, tenant_id: str, force_delete: bool = False) -> None:
+        name = self.secret_name(tenant_id)
+        self.invalidate(tenant_id)
+        kwargs: dict[str, Any] = {"SecretId": name}
+        if force_delete:
+            kwargs["ForceDeleteWithoutRecovery"] = True
+        try:
+            self._client.delete_secret(**kwargs)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code != "ResourceNotFoundException":
+                raise
+
+    def get_raw_secret_value(self, secret_id: str) -> str | None:
+        now_mono = time.monotonic()
+        if self._cache_ttl > 0:
+            cached = self._raw_cache.get(secret_id)
+            if cached and now_mono < cached[0]:
+                return cached[1]
+        try:
+            resp = self._client.get_secret_value(SecretId=secret_id)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in ("ResourceNotFoundException", "InvalidRequestException"):
+                return None
+            raise
+        raw = resp.get("SecretString")
+        if raw and self._cache_ttl > 0:
+            self._raw_cache[secret_id] = (now_mono + self._cache_ttl, str(raw))
+        return str(raw) if raw else None

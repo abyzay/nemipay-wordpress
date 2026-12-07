@@ -105,6 +105,10 @@ final class AdminMenu
         $pageSlug = isset($_GET['page']) ? sanitize_key((string) wp_unslash($_GET['page'])) : 'nemipay';
         $initialTab = self::PAGE_TO_TAB[$pageSlug] ?? 'overview';
 
+        $wpEnvType = function_exists('wp_get_environment_type') ? (string) wp_get_environment_type() : '';
+        $isDevEnv = ($wpEnvType !== '' && in_array($wpEnvType, ['local', 'development'], true))
+            || (defined('WP_DEBUG') && WP_DEBUG);
+
         wp_localize_script(
             'nemipay-admin-app',
             'nemipayAdminConfig',
@@ -117,8 +121,8 @@ final class AdminMenu
                 'wcSettingsUrl' => admin_url('admin.php?page=wc-settings&tab=checkout&section=nemipay_codi'),
                 'adminBaseUrl' => admin_url('admin.php'),
                 'pluginVersion' => NEMIPAY_WC_VERSION,
-                'testClabe' => '012180015826225713',
-                'testLegalName' => 'Ramón Orraca Lascurain',
+                'testClabe' => $isDevEnv ? '012180015826225713' : '',
+                'testLegalName' => $isDevEnv ? 'Ramón Orraca Lascurain' : '',
                 'initialBootstrap' => \NemiPay\WooCommerce\Rest\AdminRestController::build_local_bootstrap($this->options),
                 'initialAnalytics' => \NemiPay\WooCommerce\Rest\AdminRestController::get_cached_analytics_snapshot($this->options, 14),
             ]

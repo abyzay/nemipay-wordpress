@@ -105,7 +105,12 @@ final class WebhookCallbackController
             }
         }
 
-        $this->options->update_settings(['webhook_verified_at' => gmdate('c')]);
+        $settings = $this->options->get_settings();
+        $lastVerified = (string) ($settings['webhook_verified_at'] ?? '');
+        $lastVerifiedTs = $lastVerified !== '' ? strtotime($lastVerified) : false;
+        if ($lastVerifiedTs === false || $lastVerifiedTs < (time() - 1800)) {
+            $this->options->update_settings(['webhook_verified_at' => gmdate('c')]);
+        }
 
         $eventType = (string) ($payload['eventType'] ?? '');
         if ($eventType === 'payment.confirmed') {

@@ -15,6 +15,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: PHP syntax lint
+        run: find plugin/nemipay-wordpress -name "*.php" -print0 | xargs -0 -n1 php -l
+
       - name: Build nemipay-wordpress.zip
         run: |
           python3 - <<'PY'
@@ -74,17 +77,19 @@ jobs:
           cat <<EOF > release_notes.md
           ## NemiPay para WooCommerce ${GITHUB_REF_NAME}
 
-          ### Mayor velocidad y experiencia instantánea
-          - **Panel de administración instantáneo**: pre-hidratación local desde PHP (0 llamadas HTTP bloqueantes al abrir el panel), caché de estado/analítica y actualización paralela en segundo plano.
-          - **Menor latencia en AWS**: `AuthorizerFn` optimizado (contenedor mínimo sin dependencias HTTP/servicios + 512 MB) y *connection pooling* persistente en clientes HTTP y AWS SDK.
-          - **Polling inteligente en checkout**: cadencia adaptativa, pausa automática en pestañas inactivas y menor carga al servidor.
+          ### Seguridad (Auditoría Crítica y Alta)
+          - **RBAC estricto en WordPress**: separación de permisos entre operación (`manage_woocommerce`) y acciones críticas de credenciales/cuentas (`manage_options`), ocultamiento de datos de prueba en producción y sanitización de errores `5xx`.
+          - **Hardening de `apiBaseUrl` y secretos**: bloqueo de IPs privadas/reservadas y hosts internos en HTTPS, corrección de validación de entorno local (`wp_get_environment_type()`), allowlist opcional `NEMIPAY_ALLOWED_API_HOSTS` y soporte para `NEMIPAY_ENCRYPTION_KEY` con diagnóstico de salts débiles.
+          - **Protección en Checkout REST (`order_key`)**: envío de `X-NemiPay-Order-Key` por header (sin exponerla en query strings/logs), respuestas `403` uniformes anti-enumeración de pedidos y locks atómicos (`INSERT IGNORE` / object cache) contra condiciones de carrera en confirmaciones y regeneración de QR.
+          - **Backend AWS**: protección anti-DNS-rebinding (IP pinning en callbacks a WordPress), cooldown contra amplificación de Secrets Manager y audit logs, registro cerrado por defecto en `staging`/`prod` sin `REGISTRATION_TOKEN`, rollback de secretos huérfanos y recuperación de reintentos de webhooks `FAILED` y cobros `CREATING`.
 
-          ### Métricas y conteos exactos
-          - **Cero doble conteo en transacciones**: corrección en las transiciones `pending -> expired / confirmed / cancelled / under_review` y conteo exacto en vivo desde `GSI3` en DynamoDB.
+          ### Rendimiento y Eliminación de N+1
+          - **Eliminación de N+1 en WooCommerce**: precarga en lote de pedidos (`wc_get_orders`) al listar transacciones.
+          - **Optimización de DynamoDB**: extracción de `qr_image` fuera de los GSIs hacia ítems `CHARGE_QR#` con TTL, `ProjectionExpression` en listados de cobros, eliminación de lectura previa en transiciones de estado y consultas paralelas de métricas en `AnalyticsService`.
+          - **Concurrencia y mantenimiento**: despacho paralelo en `WpCallbackDispatcherFn` y `ReconcileService`, lazy-loading de clientes SDK en Lambdas, throttling de `webhook_verified_at` en `wp_options` y limpieza diaria por WP-Cron de nonces expirados.
 
-          ### Seguridad y aislamiento multitenant (IDOR)
-          - Validación estricta de `tenant_id`, `charge_id`, cursores de paginación y vinculación pedido-cobro (`chargeId` + `tenantId` + método `nemipay_codi`).
-          - Aislamiento criptográfico por sitio en WordPress Multisite (`SecretVault` v2), protección anti-SSRF reforzada y nonces atómicos anti-replay.
+          ### Infraestructura AWS CDK
+          - **AWS WAFv2** en `staging`/`prod` (reglas administradas + rate limit por IP), throttling por método en rutas públicas, aislamiento de concurrencia y timeouts ajustados en SQS/Lambda.
           EOF
 
           gh release create "${GITHUB_REF_NAME}" dist/nemipay-wordpress.zip \

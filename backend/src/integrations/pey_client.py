@@ -167,7 +167,7 @@ class PeyClient:
         except httpx.TimeoutException as exc:
             raise PeyApiError(504, "TIMEOUT", "Pey API request timed out.") from exc
         except httpx.HTTPError as exc:
-            raise PeyApiError(502, "TRANSPORT_ERROR", f"Network error calling Pey API: {exc}") from exc
+            raise PeyApiError(502, "TRANSPORT_ERROR", "Network error calling Pey API.") from exc
 
         if not resp.is_success:
             err_type = f"HTTP_{resp.status_code}"
