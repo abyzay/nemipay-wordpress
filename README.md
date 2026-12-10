@@ -8,6 +8,24 @@
 
 ---
 
+## Tienda de demostración
+
+**URL:** https://52-15-236-255.sslip.io/
+
+La tienda permite explorar el catálogo de productos de prueba, añadir artículos al carrito y acceder al proceso de compra de WooCommerce.
+
+**Cuenta de comprador de prueba:**
+- **Correo:** [demo_cliente@nemipay.mx](mailto:demo_cliente@nemipay.mx)
+- **Contraseña:** `12345678`
+
+> Estas credenciales corresponden al comprador de pruebas y no a una cuenta bancaria.
+
+**Acceso a la tienda (administración):**
+- **Usuario:** `admin`
+- **Contraseña:** `QkT0HrqyRH6QEEYZh8kt`
+
+---
+
 ## ¿Qué problema resuelve?
 
 Si vendes en línea con WooCommerce en México, normalmente te enfrentas a esto:
@@ -300,3 +318,10 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-local-wp.ps1
 ```
 
 Esto levanta **WordPress + WooCommerce** (HPOS activo, moneda `MXN` y productos de prueba) en `http://localhost:8080`, **MariaDB 11** y **DynamoDB Local** en `http://localhost:8000`. Para recibir callbacks reales desde AWS SQS hacia tu entorno local, expón `http://localhost:8080` mediante un túnel HTTPS (por ejemplo `cloudflared tunnel --url http://localhost:8080`).
+
+---
+
+## Planes a futuro
+
+- **Suscripciones para dueños de tiendas:** habilitar planes de suscripción dirigidos a los propietarios de las tiendas para poder monetizar el proyecto.
+- **Reportes avanzados:** ofrecer estadísticas detalladas de ventas, cobros CoDi, métricas por periodo y exportación de reportes, entre otras mejoras.
