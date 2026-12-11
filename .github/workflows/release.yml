@@ -77,19 +77,13 @@ jobs:
           cat <<EOF > release_notes.md
           ## NemiPay para WooCommerce ${GITHUB_REF_NAME}
 
-          ### Seguridad (Auditoría Crítica y Alta)
-          - **RBAC estricto en WordPress**: separación de permisos entre operación (`manage_woocommerce`) y acciones críticas de credenciales/cuentas (`manage_options`), ocultamiento de datos de prueba en producción y sanitización de errores `5xx`.
-          - **Hardening de `apiBaseUrl` y secretos**: bloqueo de IPs privadas/reservadas y hosts internos en HTTPS, corrección de validación de entorno local (`wp_get_environment_type()`), allowlist opcional `NEMIPAY_ALLOWED_API_HOSTS` y soporte para `NEMIPAY_ENCRYPTION_KEY` con diagnóstico de salts débiles.
-          - **Protección en Checkout REST (`order_key`)**: envío de `X-NemiPay-Order-Key` por header (sin exponerla en query strings/logs), respuestas `403` uniformes anti-enumeración de pedidos y locks atómicos (`INSERT IGNORE` / object cache) contra condiciones de carrera en confirmaciones y regeneración de QR.
-          - **Backend AWS**: protección anti-DNS-rebinding (IP pinning en callbacks a WordPress), cooldown contra amplificación de Secrets Manager y audit logs, registro cerrado por defecto en `staging`/`prod` sin `REGISTRATION_TOKEN`, rollback de secretos huérfanos y recuperación de reintentos de webhooks `FAILED` y cobros `CREATING`.
+          ### Mejoras de Interfaz en WooCommerce
+          - **Detalle de pago en pedidos (`wc-orders`)**: se corrigió el ancho del recuadro **Detalles NemiPay CoDi** en la vista de edición de pedido (`render_admin_order_meta`) eliminando la clase duplicada `.order_data_column`, aplicando ancho completo en su columna y ajuste de línea para identificadores largos (`Charge ID`, `QR CoDi`, `Transacción Pey` y `Clave de rastreo Banxico`).
+          - **Contenedor de pago QR CoDi más grande en Checkout**: se amplió el contenedor principal de `.nemipay-checkout-wrap` (`820px` -> `1020px`), la columna y el marco del código QR `.nemipay-qr-frame` (`260×260px` -> `340×340px`), junto con escala tipográfica proporcional y mejor ajuste responsivo en móviles.
 
-          ### Rendimiento y Eliminación de N+1
-          - **Eliminación de N+1 en WooCommerce**: precarga en lote de pedidos (`wc_get_orders`) al listar transacciones.
-          - **Optimización de DynamoDB**: extracción de `qr_image` fuera de los GSIs hacia ítems `CHARGE_QR#` con TTL, `ProjectionExpression` en listados de cobros, eliminación de lectura previa en transiciones de estado y consultas paralelas de métricas en `AnalyticsService`.
-          - **Concurrencia y mantenimiento**: despacho paralelo en `WpCallbackDispatcherFn` y `ReconcileService`, lazy-loading de clientes SDK en Lambdas, throttling de `webhook_verified_at` en `wp_options` y limpieza diaria por WP-Cron de nonces expirados.
-
-          ### Infraestructura AWS CDK
-          - **AWS WAFv2** en `staging`/`prod` (reglas administradas + rate limit por IP), throttling por método en rutas públicas, aislamiento de concurrencia y timeouts ajustados en SQS/Lambda.
+          ### Backend y Documentación
+          - **Backend AWS**: ajuste de tipado en `WpCallbackClient` (`httpcore.ConnectionPool`) para el backend de DNS fijado.
+          - **Documentación (`README.md`)**: actualización de credenciales de demostración y reubicación de la sección **Planes a futuro** detallando la estrategia de suscripción mensual económica sobre la tabla única multitenant en DynamoDB.
           EOF
 
           gh release create "${GITHUB_REF_NAME}" dist/nemipay-wordpress.zip \

@@ -224,20 +224,25 @@ final class WC_Gateway_NemiPay extends \WC_Payment_Gateway
             return;
         }
 
-        echo '<div class="order_data_column" style="margin-top:12px;padding:12px;border:1px solid #DCC7FA;border-radius:8px;background:#FAF7FF;">';
+        $rowStyle = 'margin:0 0 6px;float:none;width:100%;';
+        $codeStyle = 'display:inline-block;max-width:100%;word-break:break-all;overflow-wrap:anywhere;box-sizing:border-box;';
+
+        echo '<div class="nemipay-admin-order-meta" style="width:100%;box-sizing:border-box;clear:both;margin-top:12px;padding:12px;border:1px solid #DCC7FA;border-radius:8px;background:#FAF7FF;">';
         echo '<h4 style="margin:0 0 8px;color:#7200D9;">' . esc_html__('Detalles NemiPay CoDi', 'nemipay-wordpress') . '</h4>';
-        echo '<p><strong>' . esc_html__('Estado:', 'nemipay-wordpress') . '</strong> ' . esc_html($status !== '' ? $status : 'PENDING') . '</p>';
-        if ($chargeId !== '') {
-            echo '<p><strong>' . esc_html__('Charge ID:', 'nemipay-wordpress') . '</strong> <code>' . esc_html($chargeId) . '</code></p>';
-        }
-        if ($qrId !== '') {
-            echo '<p><strong>' . esc_html__('QR CoDi (IDC):', 'nemipay-wordpress') . '</strong> <code>' . esc_html($qrId) . '</code></p>';
-        }
-        if ($txId !== '') {
-            echo '<p><strong>' . esc_html__('Transacción Pey:', 'nemipay-wordpress') . '</strong> <code>' . esc_html($txId) . '</code></p>';
-        }
-        if ($trackingKey !== '') {
-            echo '<p><strong>' . esc_html__('Clave de rastreo Banxico:', 'nemipay-wordpress') . '</strong> <code>' . esc_html($trackingKey) . '</code></p>';
+        echo '<p style="' . esc_attr($rowStyle) . '"><strong>' . esc_html__('Estado:', 'nemipay-wordpress') . '</strong> ' . esc_html($status !== '' ? $status : 'PENDING') . '</p>';
+
+        $codeFields = [
+            __('Charge ID:', 'nemipay-wordpress') => $chargeId,
+            __('QR CoDi (IDC):', 'nemipay-wordpress') => $qrId,
+            __('Transacción Pey:', 'nemipay-wordpress') => $txId,
+            __('Clave de rastreo Banxico:', 'nemipay-wordpress') => $trackingKey,
+        ];
+
+        foreach ($codeFields as $label => $value) {
+            if ($value === '') {
+                continue;
+            }
+            echo '<p style="' . esc_attr($rowStyle) . '"><strong>' . esc_html($label) . '</strong> <code style="' . esc_attr($codeStyle) . '">' . esc_html($value) . '</code></p>';
         }
         echo '</div>';
     }

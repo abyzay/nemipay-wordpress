@@ -43,6 +43,13 @@ Si vendes en línea con WooCommerce en México, normalmente te enfrentas a esto:
 
 ---
 
+## Planes a futuro
+
+- **Monetización con suscripción mensual accesible para dueños de tiendas:** habilitar una suscripción mensual muy económica dirigida a los propietarios de las tiendas para cubrir los gastos operativos de la API, servidores e infraestructura serverless en AWS (API Gateway, Lambda, DynamoDB, SQS y Secrets Manager) y el mantenimiento continuo, sin cobrar comisiones porcentuales por cada venta CoDi. Además, la arquitectura actual ya utiliza una tabla única multitenant en DynamoDB (`nemipay-core-{env}` particionada por `TENANT#{tenant_id}`), por lo que el control de planes, vigencias y estado de suscripción de cada tienda puede integrarse directamente sobre la base de datos existente sin necesidad de crear nuevas tablas.
+- **Reportes avanzados:** ofrecer estadísticas detalladas de ventas, cobros CoDi, métricas por periodo y exportación de reportes, entre otras mejoras.
+
+---
+
 ## ¿Qué puedes hacer con NemiPay para WooCommerce?
 
 ### 1. Cobros CoDi con código QR en el checkout de WooCommerce
@@ -318,10 +325,3 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-local-wp.ps1
 ```
 
 Esto levanta **WordPress + WooCommerce** (HPOS activo, moneda `MXN` y productos de prueba) en `http://localhost:8080`, **MariaDB 11** y **DynamoDB Local** en `http://localhost:8000`. Para recibir callbacks reales desde AWS SQS hacia tu entorno local, expón `http://localhost:8080` mediante un túnel HTTPS (por ejemplo `cloudflared tunnel --url http://localhost:8080`).
-
----
-
-## Planes a futuro
-
-- **Suscripciones para dueños de tiendas:** habilitar planes de suscripción dirigidos a los propietarios de las tiendas para poder monetizar el proyecto.
-- **Reportes avanzados:** ofrecer estadísticas detalladas de ventas, cobros CoDi, métricas por periodo y exportación de reportes, entre otras mejoras.
